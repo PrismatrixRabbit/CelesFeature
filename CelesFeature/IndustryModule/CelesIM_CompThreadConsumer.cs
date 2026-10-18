@@ -214,9 +214,25 @@ namespace CelesFeature
             wantSwitchOn = true;   // 重置即复位手动断开守卫（重新允许连接）
             Thing prev = BoundNode;
             Disconnect();
-            TryConnect(prev);
-            if (!IsConnected)
-                TryConnect();
+            // 环序重置（2026-10-17）：解绑后枚举全量候选（含旧目标），取环序下一台——
+            // 单候选时自然回连原目标（保留“重置总会重连+反馈”手感）；≥3 候选逐台轮换（不再乒乓）。
+            if (!parent.Spawned || !HasPowerNow)
+            {
+                return;   // 守卫与 TryConnect 对齐（解绑已发生=现值行为）
+            }
+            CelesIM_ThreadNetworkManager mgr = Mgr;
+            if (mgr == null)
+            {
+                return;
+            }
+            List<Thing> candidates = mgr.CandidateNodesForConsumer(parent.Position, ThreadCost, null);
+            Thing target = CelesIM_ThreadNetworkManager.NextInRing(candidates, prev);
+            if (target == null)
+            {
+                return;
+            }
+            mgr.BindConsumer(this, target);
+            devForcedActive = false;   // 真实绑定接管虚拟态（与 TryConnect 同款副作用）
         }
 
         // ── Gizmo ──

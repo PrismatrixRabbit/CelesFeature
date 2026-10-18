@@ -276,6 +276,18 @@ namespace CelesFeature
             return nodes;
         }
 
+        // ── 环序候选（2026-10-17）：手动「重置线程连接」共用——
+        //    解绑后传入全量候选（含旧目标），返回环序下一台；单候选时回连它（保留重置手感）。
+        public static Thing NextInRing(List<Thing> candidates, Thing current)
+        {
+            if (candidates == null || candidates.Count == 0)
+            {
+                return null;
+            }
+            int idx = current != null ? candidates.IndexOf(current) : -1;
+            return candidates[(idx + 1) % candidates.Count];
+        }
+
         // 防环：候选的祖先链若含 requester 则拒绝（无环森林保证 → 递归天然有界，Q2 裁决）
         public bool WouldCreateCycle(Thing requester, Thing candidate)
         {

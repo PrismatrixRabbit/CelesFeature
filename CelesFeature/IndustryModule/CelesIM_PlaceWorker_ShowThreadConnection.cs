@@ -11,6 +11,8 @@ namespace CelesFeature
     public class CelesIM_PlaceWorker_ShowThreadConnection : PlaceWorker
     {
         public static readonly Color DimRingColor = new Color(0.4f, 0.55f, 0.85f, 0.35f);
+        // 仅转发扩圈（2026-10-17）：比 DimRingColor 更高透明度——放置预览的外围范围
+        public static readonly Color ForwardRingColor = new Color(1f, 1f, 1f, 0.25f);
 
         public override AcceptanceReport AllowsPlacing(BuildableDef checkingDef, IntVec3 loc, Rot4 rot,
             Map map, Thing thingToIgnore = null, Thing thing = null)
@@ -128,6 +130,10 @@ namespace CelesFeature
             CelesIM_ThreadNetworkManager mgr = CelesIM_ThreadNetworkManager.For(map);
 
             GenDraw.DrawRadiusRing(loc, props.connectRadius);
+            if (props.forwardOnlyRadiusBonus > 0f)
+            {
+                GenDraw.DrawRadiusRing(loc, props.connectRadius + props.forwardOnlyRadiusBonus, ForwardRingColor);   // 仅转发（关闭接入）扩圈·高透明
+            }
 
             List<(Thing node, int priority, bool inRange, float distSq, bool canAccept, float ringRadius)>
                 items = new List<(Thing, int, bool, float, bool, float)>();

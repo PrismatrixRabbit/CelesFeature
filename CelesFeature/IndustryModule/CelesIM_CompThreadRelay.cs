@@ -296,6 +296,8 @@ namespace CelesFeature
                     accessibleMode = !accessibleMode;
                     if (accessibleMode)
                     {
+                        // 半径收缩（2026-10-17）：先按新半径重验并迁移越界子链/上行，再唤醒
+                        PruneOutOfRangeChildren();
                         WakeNearbyDisconnectedConsumers();
                     }
                     else
@@ -319,9 +321,21 @@ namespace CelesFeature
                 {
                     Thing prev = Mgr?.GetRelayParent(parent);
                     DisconnectFromParent();
-                    TryConnectToParent(prev);
-                    if (!IsConnectedToParent)
-                        TryConnectToParent();
+                    // 环序重置（2026-10-17）：解绑后枚举全量候选（含旧目标），取环序下一台——
+                    // 单候选时自然回连原目标；≥3 候选逐台轮换（反馈段原样保留）。
+                    if (parent.Spawned && HasPowerNow)
+                    {
+                        CelesIM_ThreadNetworkManager mgr = Mgr;
+                        if (mgr != null)
+                        {
+                            List<Thing> candidates = mgr.CandidateNodesForRelay(this, null);
+                            Thing target = CelesIM_ThreadNetworkManager.NextInRing(candidates, prev);
+                            if (target != null)
+                            {
+                                mgr.BindRelay(this, target);
+                            }
+                        }
+                    }
                     Thing nowParent = Mgr?.GetRelayParent(parent);
                     if (nowParent != null)
                     {
@@ -386,6 +400,75 @@ namespace CelesFeature
                 : "CelesIM_Keyed_ModeForwardOnly".Translate();
 
             return "CelesIM_Keyed_RelayInspect".Translate(status, mode, ConnectionCount, TotalCapacity);
+        }
+
+        // ── 半径收缩重验（2026-10-17）：允许终端接入 ON 后 EffectiveConnectRadius 收缩——
+        //    仅转发期间（扩圈）挂上的中继子链与自身上行可能越界。按"绑定同源判据"重验并迁移：
+        //    · 消费者子级：本塔有效半径（同 CandidateNodesForConsumer）
+        //    · 中继子级 ：max(子中继有效半径, 本塔有效半径)（同 CandidateNodesForRelay）
+        //    · 自身上行 ：max(本塔有效半径, 上行节点半径)
+        //    迁移全部复用既有 OnProducerLost（解绑+就近重连）。
+        private void PruneOutOfRangeChildren()
+        {
+            CelesIM_ThreadNetworkManager mgr = Mgr;
+            if (mgr == null)
+            {
+                return;
+            }
+            List<Thing> children = mgr.GetDirectChildren(parent);
+            if (children != null)
+            {
+                List<Thing> snapshot = new List<Thing>(children);
+                for (int i = 0; i < snapshot.Count; i++)
+                {
+                    Thing child = snapshot[i];
+                    if (child == null || !child.Spawned)
+                    {
+                        continue;
+                    }
+                    CelesIM_CompThreadConsumer consumer = child.TryGetComp<CelesIM_CompThreadConsumer>();
+                    if (consumer != null)
+                    {
+                        if (!parent.Position.InHorDistOf(child.Position, EffectiveConnectRadius))
+                        {
+                            consumer.OnProducerLost();
+                        }
+                        continue;
+                    }
+                    CelesIM_CompThreadRelay relayChild = child.TryGetComp<CelesIM_CompThreadRelay>();
+                    if (relayChild != null)
+                    {
+                        float maxRadius = Mathf.Max(relayChild.EffectiveConnectRadius, EffectiveConnectRadius);
+                        if (!parent.Position.InHorDistOf(child.Position, maxRadius))
+                        {
+                            relayChild.OnProducerLost();
+                        }
+                    }
+                }
+            }
+            // 自身上行重验（父可为 producer 或 relay；半径口径=max(双方)）
+            Thing up = mgr.GetRelayParent(parent);
+            if (up != null && up.Spawned)
+            {
+                float upRadius = 0f;
+                CelesIM_CompThreadProducer producer = up.TryGetComp<CelesIM_CompThreadProducer>();
+                if (producer != null)
+                {
+                    upRadius = producer.Props.connectRadius;
+                }
+                else
+                {
+                    CelesIM_CompThreadRelay upRelay = up.TryGetComp<CelesIM_CompThreadRelay>();
+                    if (upRelay != null)
+                    {
+                        upRadius = upRelay.EffectiveConnectRadius;
+                    }
+                }
+                if (!parent.Position.InHorDistOf(up.Position, Mathf.Max(EffectiveConnectRadius, upRadius)))
+                {
+                    OnProducerLost();
+                }
+            }
         }
 
         private void WakeNearbyDisconnectedConsumers()

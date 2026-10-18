@@ -92,11 +92,14 @@ namespace CelesFeature
 
         // ════════════════════════════════════════════════════════════
         //  重置线程连接 / 宿主切换（2026-10-17·用户裁决）
-        //  · 候选=可链宿主（Props.linkableBuildings 反扫生成；affected.CanLinkTo 过滤
-        //    ——与原版 RelinkAll 同款）→ 距离升序 → thingID 升序（稳定环序）
+        //  · 候选=可链宿主（Props.linkableBuildings 反扫生成；宿主侧判据 CanPotentiallyLinkTo，
+        //    当前宿主直入——不调 CanLinkTo：其首闸 comp.CanLink() 在满载时会滤光全部候选）
+        //    → 距离升序 → thingID 升序（稳定环序）
         //  · 拆建全走原版 public 成对 API：
         //    拆 my.Notify_LinkRemoved(host) ＋ host.affected.Notify_LinkRemoved(parent)
         //    建 my.Notify_NewLink(host)    ＋ host.affected.Notify_NewLink(parent)
+        //  · 单候选=真解链重连同一台（未连接则连上）；2+ 候选=环序切换——
+        //    与终端/中继「重置线程连接」同款（共用管理器 NextInRing）
         //  · 60t 校正：偏好已生效→跳过；未链且仍可连→回链；失效→清 0 回退自动
         //    （防原版自动重链覆盖手动选择）
         // ════════════════════════════════════════════════════════════
@@ -107,23 +110,27 @@ namespace CelesFeature
                 return;
             }
             List<Thing> candidates = ValidHosts();
-            if (candidates.Count <= 1)
+            if (candidates.Count == 0)
             {
-                return;   // 无其他可选宿主——静默（自显示）
+                return;   // 无候选——静默（自显示）
             }
             Thing current = LinkedBuildings.Count > 0 ? LinkedBuildings[0] : null;
-            int idx = current != null ? candidates.IndexOf(current) : -1;
-            Thing next = candidates[(idx + 1) % candidates.Count];
-            if (next == current)
+            // 环序（与终端/中继重置同一实现）：单候选=真解链重连同一台；未连接则连上它；
+            // 2+ 候选=环序切换。均给音效+尘埃反馈。
+            Thing next = CelesIM_ThreadNetworkManager.NextInRing(candidates, current);
+            if (next == null)
             {
                 return;
             }
-            preferredHostId = next.thingIDNumber;
+            if (next != current)
+            {
+                preferredHostId = next.thingIDNumber;   // 仅真实换台写粘性偏好（点重置不钉死当前宿主）
+            }
             UnlinkHost(current);
             LinkHost(next);
             RefreshLinkedProducerPower();
             SoundDefOf.Tick_Tiny.PlayOneShotOnCamera();
-            for (int i = 0; i < 3; i++)
+            for (int i = 0; i < 5; i++)   // 与终端/中继重置同款：5 次 MetaPuff
             {
                 FleckMaker.ThrowMetaPuff(next.DrawPos, parent.Map);
             }
@@ -146,10 +153,19 @@ namespace CelesFeature
                 foreach (Thing thing in parent.Map.listerThings.ThingsOfDef(defs[i]))
                 {
                     CompAffectedByFacilities affected = thing.TryGetComp<CompAffectedByFacilities>();
-                    if (affected != null && affected.CanLinkTo(parent))
+                    if (affected == null)
                     {
-                        result.Add(thing);
+                        continue;
                     }
+                    bool alreadyLinked = affected.LinkedFacilitiesListForReading.Contains(parent);
+                    // 当前宿主直入候选（SwitchHost 环序需要它定位"下一台"）；新宿主走宿主侧容量判据。
+                    // 不调 affected.CanLinkTo(parent)——其首闸 comp.CanLink() 在满载（maxLinkedTargets）
+                    // 时会把全部候选滤光（2026-10-17 根因）。
+                    if (!alreadyLinked && !affected.CanPotentiallyLinkTo(parent.def, parent.Position, parent.Rotation))
+                    {
+                        continue;
+                    }
+                    result.Add(thing);
                 }
             }
             result.Sort(delegate (Thing a, Thing b)

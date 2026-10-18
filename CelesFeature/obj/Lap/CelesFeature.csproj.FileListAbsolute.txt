@@ -15,3 +15,4 @@ C:\Users\AlopexL\RiderProjects\CelesFeature\CelesFeature\obj\Lap\CelesFeature.cs
 C:\Users\AlopexL\RiderProjects\CelesFeature\CelesFeature\obj\Lap\CelesFeature.csproj.CoreCompileInputs.cache
 C:\Users\AlopexL\RiderProjects\CelesFeature\CelesFeature\obj\Lap\CelesFea.7D6530DF.Up2Date
 C:\Users\AlopexL\RiderProjects\CelesFeature\CelesFeature\obj\Lap\CelesFeature.dll
+D:\Agent\GLM-5.3\武器线专项\build_out\CelesFeature.dll

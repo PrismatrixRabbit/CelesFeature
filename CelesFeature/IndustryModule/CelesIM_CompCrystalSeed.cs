@@ -17,6 +17,18 @@ namespace CelesFeature
         public CelesIM_CrystalTerrainCheckMode terrainCheckMode = CelesIM_CrystalTerrainCheckMode.TerrainList;
         public GraphicData activeGraphicData;
 
+        // 吞噬回增：范围内石块/尸体/Filth → 概率吞掉并补 attempts（可超 attemptsLimit）
+        public bool consumeEnabled;
+        public float consumeChance = 0.1f;
+        public ThingCategoryDef stoneChunkCategory;
+        public int stoneChunkGain = 15;
+        public int freshCorpseGain = 125;
+        public int rottingCorpseGain = 75;
+        public int dessicatedCorpseGain = 15;
+        public int mechanoidCorpseGain = 15;
+        public int filthGain = 1;
+        public List<ThingDef> corpseBlacklist;
+
         public CelesIM_CompProperties_CrystalSeed()
         {
             compClass = typeof(CelesIM_CompCrystalSeed);
@@ -29,6 +41,14 @@ namespace CelesFeature
         private int nextGrowTick;
 
         [Unsaved] private Graphic activeGraphic;
+
+        private sealed class ConsumeCandidate
+        {
+            public Thing Thing;
+            public int Gain;
+        }
+
+        [Unsaved] private readonly List<ConsumeCandidate> consumeCandidates = new List<ConsumeCandidate>();
 
         public CelesIM_CompProperties_CrystalSeed Props => (CelesIM_CompProperties_CrystalSeed)props;
 
@@ -73,6 +93,7 @@ namespace CelesFeature
         {
             if (!parent.Spawned || !IsActive)
                 return;
+            TryConsumeNearby();
             attemptsRemaining--;
             if (attemptsRemaining <= 0)
             {
@@ -83,13 +104,138 @@ namespace CelesFeature
             TerrainAffordanceDef affordance = null;
             if (Props.terrainCheckMode == CelesIM_CrystalTerrainCheckMode.Affordance)
                 affordance = parent.def.terrainAffordanceNeeded;
-            CelesIM_CrystalGrowthUtility.DoGrowCheck(parent.Map, parent.Position, Props, CellValidator, affordance);
+            CelesIM_CrystalGrowthUtility.DoGrowCheck(parent.Map, parent.Position, Props, CellValidator, affordance,
+                parent.thingIDNumber);
         }
 
         private void DirtyMapMesh()
         {
             if (parent.Spawned)
                 parent.Map.mapDrawer.MapMeshDirty(parent.Position, MapMeshFlagDefOf.Things);
+        }
+
+        // 吞噬：无合格目标不 roll；有目标只 roll 一次 10%；命中后吞回增最高的一个。
+        private void TryConsumeNearby()
+        {
+            if (!Props.consumeEnabled)
+                return;
+            Map map = parent.Map;
+            if (map == null)
+                return;
+
+            consumeCandidates.Clear();
+            foreach (IntVec3 cell in GenRadial.RadialCellsAround(parent.Position, Props.growRadius, true))
+            {
+                if (!cell.InBounds(map))
+                    continue;
+                List<Thing> things = map.thingGrid.ThingsListAtFast(cell);
+                for (int i = 0; i < things.Count; i++)
+                {
+                    Thing thing = things[i];
+                    int gain = GainForConsumable(thing);
+                    if (gain > 0)
+                    {
+                        consumeCandidates.Add(new ConsumeCandidate
+                        {
+                            Thing = thing,
+                            Gain = gain
+                        });
+                    }
+                }
+            }
+
+            if (consumeCandidates.Count == 0)
+                return;
+            if (Rand.Value >= Props.consumeChance)
+                return;
+
+            while (true)
+            {
+                int maxGain = 0;
+                int maxCount = 0;
+                for (int i = 0; i < consumeCandidates.Count; i++)
+                {
+                    ConsumeCandidate candidate = consumeCandidates[i];
+                    if (!IsConsumableAlive(candidate.Thing))
+                        continue;
+                    if (candidate.Gain > maxGain)
+                    {
+                        maxGain = candidate.Gain;
+                        maxCount = 1;
+                    }
+                    else if (candidate.Gain == maxGain)
+                    {
+                        maxCount++;
+                    }
+                }
+                if (maxGain <= 0 || maxCount <= 0)
+                    return;
+
+                int pick = Rand.Range(0, maxCount);
+                for (int i = 0; i < consumeCandidates.Count; i++)
+                {
+                    ConsumeCandidate candidate = consumeCandidates[i];
+                    if (!IsConsumableAlive(candidate.Thing) || candidate.Gain != maxGain)
+                        continue;
+                    if (pick == 0)
+                    {
+                        candidate.Thing.Destroy(DestroyMode.Vanish);
+                        attemptsRemaining += candidate.Gain;
+                        return;
+                    }
+                    pick--;
+                }
+            }
+        }
+
+        private int GainForConsumable(Thing thing)
+        {
+            if (thing == null || thing.Destroyed || !thing.Spawned)
+                return 0;
+
+            Corpse corpse = thing as Corpse;
+            if (corpse != null)
+            {
+                Pawn inner = corpse.InnerPawn;
+                if (inner == null)
+                    return 0;
+                if (IsBlacklistedCorpse(corpse, inner))
+                    return 0;
+                // 机械体先判：没有 CompRottable 时 GetRotStage() 会返回 Fresh，不能给新鲜档。
+                if (inner.RaceProps.IsMechanoid)
+                    return Props.mechanoidCorpseGain;
+                switch (corpse.GetRotStage())
+                {
+                    case RotStage.Fresh:
+                        return Props.freshCorpseGain;
+                    case RotStage.Rotting:
+                        return Props.rottingCorpseGain;
+                    case RotStage.Dessicated:
+                        return Props.dessicatedCorpseGain;
+                    default:
+                        return 0;
+                }
+            }
+
+            if (Props.stoneChunkCategory != null && thing.def.IsWithinCategory(Props.stoneChunkCategory))
+                return Props.stoneChunkGain;
+            if (thing.def.category == ThingCategory.Filth)
+                return Props.filthGain;
+            return 0;
+        }
+
+        private bool IsBlacklistedCorpse(Corpse corpse, Pawn inner)
+        {
+            if (Props.corpseBlacklist == null || Props.corpseBlacklist.Count == 0)
+                return false;
+            if (corpse.def != null && Props.corpseBlacklist.Contains(corpse.def))
+                return true;
+            return inner.def != null && Props.corpseBlacklist.Contains(inner.def);
+        }
+
+        private static bool IsConsumableAlive(Thing thing)
+        {
+            return thing != null && !thing.Destroyed && thing.Spawned;
         }
 
         private bool CellValidator(IntVec3 cell)
@@ -107,7 +253,7 @@ namespace CelesFeature
         // 失活→活跃贴图切换需 MapMeshDirty 刷新
         public void ResetSeed()
         {
-            attemptsRemaining = Props.attemptsLimit;
+            attemptsRemaining = System.Math.Max(attemptsRemaining, Props.attemptsLimit);
             nextGrowTick = Find.TickManager.TicksGame + Props.ticksToGrow;
             DirtyMapMesh();
         }

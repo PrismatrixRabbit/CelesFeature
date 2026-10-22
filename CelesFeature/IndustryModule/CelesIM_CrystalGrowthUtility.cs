@@ -10,7 +10,7 @@ namespace CelesFeature
     {
         // 返回本次检测创建晶簇数（DEV 用）
         public static int DoGrowCheck(Map map, IntVec3 center, CelesIM_CompProperties_CrystalGrowth props,
-            Func<IntVec3, bool> cellValidator, TerrainAffordanceDef affordanceNeeded)
+            Func<IntVec3, bool> cellValidator, TerrainAffordanceDef affordanceNeeded, int ownerId)
         {
             // 单次 GenRadial 遍历同时收集：范围内晶簇（削减/生长驱动用）+ 可选生成格
             List<CelesIM_CrystalCluster> clusters = new List<CelesIM_CrystalCluster>();
@@ -55,7 +55,7 @@ namespace CelesFeature
                 float p = Mathf.Min(currentChance, props.maxGrowChance);
                 if (Rand.Value < p && candidates.TryRandomElement(out IntVec3 cell))
                 {
-                    SpawnCluster(cell, map, props, affordanceNeeded);
+                    SpawnCluster(cell, map, props, affordanceNeeded, ownerId);
                     spawned++;
                     candidates.Remove(cell);
                 }
@@ -72,19 +72,23 @@ namespace CelesFeature
         }
 
         public static CelesIM_CrystalCluster SpawnCluster(IntVec3 cell, Map map, CelesIM_CompProperties_CrystalGrowth props,
-            TerrainAffordanceDef affordanceNeeded)
+            TerrainAffordanceDef affordanceNeeded, int ownerId)
         {
             // 二次防御：多源同 tick 竞态下格已非空（如另一培育器刚 spawn），放弃避免 wipe 冲突物
             if (cell.GetThingList(map).Count > 0)
                 return null;
             // 晶簇位置创建感染地板（layerable 铺层——可逆拆除还原原始地形；不触发地板破坏——protectedTerrains 豁免）
             // F2：当前地板已属可生长表面（terrainToGrow，两模式通用）则跳过铺设——保住玩家的人工晶态表面投资；
-            // 野化源在自然地形（∉白名单）上仍铺感染表面（有意表现）；白名单 null（理论配置）保持现行铺设
+            // 野化源在自然地形（∉白名单）上仍铺感染表面（有意表现）；白名单 null（理论配置）保持现行铺设。
+            // 所有地形写入统一走 manager.SetCell；manager 内部再按 protectedTerrains 跳过人工晶态表面。
             if (props.spawnTerrain != null)
             {
                 TerrainDef current = map.terrainGrid.TerrainAt(cell);
-                if (props.terrainToGrow == null || !props.terrainToGrow.Contains(current))
-                    map.terrainGrid.SetTerrain(cell, props.spawnTerrain);
+                bool shouldWrite = props.terrainToGrow == null
+                    || !props.terrainToGrow.Contains(current)
+                    || current == props.spawnTerrain;
+                if (shouldWrite)
+                    map.GetComponent<CelesIM_CrystalFieldManager>()?.SetCell(cell, ownerId, props.spawnTerrain);
             }
             CelesIM_CrystalCluster cluster = (CelesIM_CrystalCluster)ThingMaker.MakeThing(props.baseGrowDef);
             cluster.InitGrowth(new List<int>(props.pointToGrow),

@@ -196,6 +196,7 @@
         <Compile Include="IndustryModule\CelesIM_CompCrystalSeed.cs" />
         <Compile Include="IndustryModule\CelesIM_CompCrystalSeeder.cs" />
         <Compile Include="IndustryModule\CelesIM_CompCrystalTerrainSpread.cs" />
+        <Compile Include="IndustryModule\CelesIM_CrystalFieldManager.cs" />
         <Compile Include="IndustryModule\CelesIM_CrystalCluster.cs" />
         <Compile Include="IndustryModule\CelesIM_CrystalGrowthUtility.cs" />
         <Compile Include="IndustryModule\CelesIM_JobDriver_CorpseRefuel.cs" />

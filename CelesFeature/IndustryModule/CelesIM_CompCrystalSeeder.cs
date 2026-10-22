@@ -84,7 +84,7 @@ namespace CelesFeature
             nextGrowTick = Find.TickManager.TicksGame + Props.ticksToGrow;
             CelesIM_CrystalGrowthUtility.DoGrowCheck(parent.Map, parent.Position, Props,
                 cell => Props.terrainToGrow != null && Props.terrainToGrow.Contains(parent.Map.terrainGrid.TerrainAt(cell)),
-                null);
+                null, parent.thingIDNumber);
             if (autoMarkHarvest)
                 MarkMatureClusters();
         }

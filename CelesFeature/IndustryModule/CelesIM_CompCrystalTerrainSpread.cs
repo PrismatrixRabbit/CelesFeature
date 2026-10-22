@@ -3,18 +3,54 @@ using Verse;
 
 namespace CelesFeature
 {
-    // 晶化表面扩散（真菌状分叉 + 间隙填充——参照原版 CompGrowsFleshmassTendrils 的
-    // GrowTendril/CreateBranch 分叉模式 + ThickenTendril 填充模式，CompGrowsFleshmassTendrils.cs:164-232）
-    // 地板为 layerable terrain：SetTerrain 铺层保留底层（TerrainGrid.cs:216-228），玩家拆除还原原始地形（:280-305）
+    // 晶化表面扩散参数。算法定稿：sparse24_th3_age15（每图 2500t × 3 ops）。
+    // 旧字段 minTips/thickenChance 仅保留 XML/旧补丁兼容，新算法不使用。
     public class CelesIM_CompProperties_CrystalTerrainSpread : CompProperties
     {
-        public TerrainDef spreadTerrain;              // 感染地板（晶化表面）
-        public int spreadPerCheck = 3;                // 每周期扩散操作数（XML 可配）
-        public float branchChance = 0.1f;             // 尖端分支概率
-        public int maxTips = 12;                      // 尖端数量上限
-        public int minTips = 3;                       // 尖端数量下限（不足则从源头重生）
-        public float thickenChance = 0.6f;            // 填充概率（B：分叉+间隙填充，参照原版 ThickenTendril 权重）
-        public TerrainAffordanceDef neededAffordance; // 可感染支撑（Light——水面无 Light 不感染）
+        public TerrainDef spreadTerrain;              // 晶化表面（场地形）
+        public int spreadPerCheck = 3;                // 每 check 操作数（每次 check 全场共享）
+        public int checkIntervalTicks = 2500;         // check 间隔（tick）
+
+        // Fill：阈值 + 年龄门 + 权重
+        public int fillThreshold = 3;                 // 8 邻域晶体邻居数下限
+        public int fillMinAge = 15;                   // 最老晶体邻居的最小年龄（check 数）
+        public float fillWeightBase = 1f;
+        public float ageWeight = 0.5f;
+        public float ageNormScale = 10f;
+        public float concavityWeight = 0.5f;
+
+        // Extend / 尖端维持
+        public float pExtend = 0.5f;
+        public int tipSpacing = 24;
+        public int minTipsTarget = 4;
+        public int initialTips = 4;
+        public int spawnPerCycle = 3;
+        public int maxTipLen = 36;
+        public float turnChance = 0.1f;
+        public float branchChance = 0.08f;
+        public int maxTips = 120;
+        public float frozenAttractionK = 3f;          // 多源时间死区吸引；单源无死格时恒 1
+
+        public TerrainAffordanceDef neededAffordance; // 可感染支撑（Light）
+        public List<TerrainDef> protectedTerrains;    // 不替换的地形（人工晶态表面）
+
+        // 开晶树转化
+        public bool canSpawnCrystalTrees;             // 本源的场是否允许转化边界树
+        public ThingDef crystalTreeDef;               // 转化目标（开晶树）
+        public List<ThingDef> treeBlacklist;          // 不吞的特殊树
+        public float treeConvertChance = 0.003f;      // 每边界候选每 check 基准概率
+        public int treeDensityRadius = 2;             // 局部密度统计半径
+        public int treeDensityFullCount = 6;          // 密度归一化满值
+        public float treeDensityWeight = 1f;          // 密度权重
+        public int treeConvertRadius = 3;             // 从 frontier 搜索树的半径（1=仅 8 邻域）
+        public int treeMinOpenNeighbors = 1;          // 外侧最少空邻数（排除 1 格树洞）
+        public int treeConvertMaxPerCheck = 1;        // 每 check 最多转化数；0 关闭
+        public int maxCrystalTreesOnMap = 20;         // 地图上限；<=0 不限
+        public bool ignoreSuperTrees = true;          // 兜底跳过 TreeCategory.Super
+
+        // legacy
+        public int minTips = 3;
+        public float thickenChance = 0.6f;
 
         public CelesIM_CompProperties_CrystalTerrainSpread()
         {
@@ -22,172 +58,78 @@ namespace CelesFeature
         }
     }
 
-    // 生长尖端（菌丝端点：位置 + 方向 + 已生长长度）
+    // 生长尖端（菌丝端点：位置 + 方向 + 已生长长度 + 所属源）
     public class Celes_GrowthTip : IExposable
     {
         public IntVec3 position;
         public IntVec3 direction;
         public int length;
+        public int owner = -1;
 
         public void ExposeData()
         {
             Scribe_Values.Look(ref position, "position");
             Scribe_Values.Look(ref direction, "direction");
             Scribe_Values.Look(ref length, "length", 0);
+            Scribe_Values.Look(ref owner, "owner", -1);
         }
     }
 
-    public class CelesIM_CompCrystalTerrainSpread : ThingComp
+    // 源 comp：只注册/注销源并暴露活性；场状态全部在 CelesIM_CrystalFieldManager。
+    public class CelesIM_CompCrystalTerrainSpread : ThingComp, ICelesCrystalSource
     {
-        private const int SpreadCheckTicks = 2500;    // 固定扩散周期（用户裁决：不可配）
-
-        private int nextSpreadTick;
-        private List<Celes_GrowthTip> tips = new List<Celes_GrowthTip>();
-
         [Unsaved] private CelesIM_CompCrystalSeed seedComp;
 
-        public CelesIM_CompProperties_CrystalTerrainSpread Props => (CelesIM_CompProperties_CrystalTerrainSpread)props;
+        // 旧档 Scribe 标签保留：旧 tips/nextSpreadTick 读入后丢弃，不影响新 manager。
+        private int nextSpreadTick;
+        private List<Celes_GrowthTip> legacyTips = new List<Celes_GrowthTip>();
+
+        public CelesIM_CompProperties_CrystalTerrainSpread Props =>
+            (CelesIM_CompProperties_CrystalTerrainSpread)props;
+
+        public int SourceId => parent.thingIDNumber;
+        public IntVec3 Position => parent.Position;
+        public CelesIM_CompProperties_CrystalTerrainSpread SpreadProps => Props;
+        public TerrainDef FieldTerrain => Props.spreadTerrain;
+
+        public bool IsActive
+        {
+            get
+            {
+                if (!parent.Spawned)
+                    return false;
+                if (seedComp == null)
+                    seedComp = parent.GetComp<CelesIM_CompCrystalSeed>();
+                return seedComp != null && seedComp.IsActive;
+            }
+        }
 
         public override void PostSpawnSetup(bool respawningAfterLoad)
         {
             base.PostSpawnSetup(respawningAfterLoad);
             seedComp = parent.GetComp<CelesIM_CompCrystalSeed>();
-            if (respawningAfterLoad)
+            if (parent.Map == null)
                 return;
-            // 晶种位置创建感染地板（layerable 铺层——可逆拆除还原原始地形）
-            if (Props.spreadTerrain != null)
-                parent.Map.terrainGrid.SetTerrain(parent.Position, Props.spreadTerrain);
-            nextSpreadTick = Find.TickManager.TicksGame + SpreadCheckTicks;
-            for (int i = 0; i < Props.minTips; i++)
-                tips.Add(new Celes_GrowthTip { position = parent.Position, direction = RandomDirection(), length = 0 });
+            CelesIM_CrystalFieldManager manager = parent.Map.GetComponent<CelesIM_CrystalFieldManager>();
+            if (manager != null)
+                manager.RegisterSource(this, !respawningAfterLoad, !respawningAfterLoad);
         }
 
-        public override void CompTickRare()
+        public override void PostDeSpawn(Map map, DestroyMode mode = DestroyMode.Vanish)
         {
-            base.CompTickRare();
-            if (!parent.Spawned)
-                return;
-            // 底线停止判定（用户裁决）：晶种失活 → 不再扩散；已铺地板保留
-            if (seedComp == null || !seedComp.IsActive)
-                return;
-            if (Find.TickManager.TicksGame < nextSpreadTick)
-                return;
-            nextSpreadTick = Find.TickManager.TicksGame + SpreadCheckTicks;
-            GrowOnce();
+            base.PostDeSpawn(map, mode);
+            if (map != null)
+                map.GetComponent<CelesIM_CrystalFieldManager>()?.UnregisterSource(parent.thingIDNumber);
         }
 
-        // 每周期 spreadPerCheck 次操作：分叉（尖端延伸）/ 填充（间隙填补）加权混合
-        private void GrowOnce()
+        public override void PostDestroy(DestroyMode mode, Map previousMap)
         {
-            for (int i = 0; i < Props.spreadPerCheck; i++)
-            {
-                if (Rand.Value < Props.thickenChance)
-                    Thicken();
-                else
-                    GrowTendril();
-            }
-            MaintainTips();
+            base.PostDestroy(mode, previousMap);
+            if (previousMap != null)
+                previousMap.GetComponent<CelesIM_CrystalFieldManager>()?.UnregisterSource(parent.thingIDNumber);
         }
 
-        // 分叉：尖端沿方向前进（四方向，原版 CardinalDirections 同款）；概率分支（垂直方向 ±90°）
-        private void GrowTendril()
-        {
-            if (tips.Count == 0)
-                return;
-            Celes_GrowthTip tip = tips.RandomElement();
-            IntVec3 target = tip.position + tip.direction;
-            if (!CanPlace(target))
-            {
-                tips.Remove(tip);   // 尖端受阻死亡
-                return;
-            }
-            parent.Map.terrainGrid.SetTerrain(target, Props.spreadTerrain);
-            tip.position = target;
-            tip.length++;
-            if (Rand.Value < Props.branchChance && tips.Count < Props.maxTips)
-            {
-                tips.Add(new Celes_GrowthTip
-                {
-                    position = tip.position,
-                    direction = BranchDirection(tip.direction),
-                    length = 0
-                });
-            }
-        }
-
-        // 填充：随机采样找感染边缘格（邻接非感染格）→ 随机可放置邻格铺地板（间隙填补）
-        private void Thicken()
-        {
-            IntVec3 edge = FindRandomEdgeCell();
-            if (edge == IntVec3.Invalid)
-                return;
-            if (GenAdj.AdjacentCells.TryRandomElementByWeight(delegate(IntVec3 dir)
-            {
-                return CanPlace(edge + dir) ? 1f : 0f;
-            }, out IntVec3 dir))
-            {
-                parent.Map.terrainGrid.SetTerrain(edge + dir, Props.spreadTerrain);
-            }
-        }
-
-        // 随机采样找感染边缘格（避免全图 List 分配——每周期最多 200 次采样 × 9 格检查）
-        private IntVec3 FindRandomEdgeCell()
-        {
-            Map map = parent.Map;
-            for (int i = 0; i < 200; i++)
-            {
-                IntVec3 cell = CellFinder.RandomCell(map);
-                if (map.terrainGrid.TerrainAt(cell) != Props.spreadTerrain)
-                    continue;
-                for (int d = 0; d < GenAdj.AdjacentCells.Length; d++)
-                {
-                    IntVec3 adj = cell + GenAdj.AdjacentCells[d];
-                    if (adj.InBounds(map) && CanPlace(adj))
-                        return cell;
-                }
-            }
-            return IntVec3.Invalid;
-        }
-
-        // 可放置判定：界内 + 无建筑 + 可站 + 支撑达标（Light）+ 未感染
-        private bool CanPlace(IntVec3 cell)
-        {
-            Map map = parent.Map;
-            if (!cell.InBounds(map))
-                return false;
-            if (cell.GetEdifice(map) != null)
-                return false;
-            if (!cell.Walkable(map))
-                return false;
-            if (Props.neededAffordance != null && !cell.GetAffordances(map).Contains(Props.neededAffordance))
-                return false;
-            if (map.terrainGrid.TerrainAt(cell) == Props.spreadTerrain)
-                return false;
-            return true;
-        }
-
-        private void MaintainTips()
-        {
-            if (tips.Count >= Props.minTips)
-                return;
-            for (int i = tips.Count; i < Props.minTips; i++)
-                tips.Add(new Celes_GrowthTip { position = parent.Position, direction = RandomDirection(), length = 0 });
-        }
-
-        private static IntVec3 RandomDirection()
-        {
-            return GenAdj.CardinalDirections[Rand.RangeInclusive(0, GenAdj.CardinalDirections.Length - 1)];
-        }
-
-        // 垂直方向（±90° 分支）
-        private static IntVec3 BranchDirection(IntVec3 dir)
-        {
-            if (dir.x != 0)
-                return new IntVec3(0, 0, Rand.Value < 0.5f ? 1 : -1);
-            return new IntVec3(Rand.Value < 0.5f ? 1 : -1, 0, 0);
-        }
-
-        // DEV：立即执行一次扩散周期
+        // DEV：立即执行一次场检查
         public override IEnumerable<Gizmo> CompGetGizmosExtra()
         {
             if (!DebugSettings.ShowDevGizmos)
@@ -195,15 +137,39 @@ namespace CelesFeature
             yield return new Command_Action
             {
                 defaultLabel = "DEV: 立即扩散",
-                action = delegate { GrowOnce(); }
+                action = delegate
+                {
+                    parent.Map?.GetComponent<CelesIM_CrystalFieldManager>()?.ForceFieldCheck();
+                }
             };
+        }
+
+        // DEV：场统计（玩家不可见，硬编码豁免）
+        public override string CompInspectStringExtra()
+        {
+            string text = base.CompInspectStringExtra();
+            if (!Prefs.DevMode || parent.Map == null)
+                return text;
+            CelesIM_CrystalFieldManager manager = parent.Map.GetComponent<CelesIM_CrystalFieldManager>();
+            if (manager == null)
+                return text;
+            string s = "DEV: 场格 " + manager.FieldCellCount
+                + " / 边界 " + manager.FrontierCount
+                + " / 尖端 " + manager.TipCount
+                + " / check " + manager.CurrentCheck;
+            return text.NullOrEmpty() ? s : text + "\n" + s;
         }
 
         public override void PostExposeData()
         {
             base.PostExposeData();
             Scribe_Values.Look(ref nextSpreadTick, "nextSpreadTick", 0);
-            Scribe_Collections.Look(ref tips, "tips", LookMode.Deep);
+            Scribe_Collections.Look(ref legacyTips, "tips", LookMode.Deep);
+            if (Scribe.mode == LoadSaveMode.PostLoadInit)
+            {
+                nextSpreadTick = 0;
+                legacyTips = null;
+            }
         }
     }
 }

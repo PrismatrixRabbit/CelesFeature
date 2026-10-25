@@ -275,8 +275,8 @@ namespace CelesFeature
                         + " tK=" + (e.orderTotalPriceKey.HasValue ? e.orderTotalPriceKey.ToString() : "-"));
                     entryInfo = string.Join(" | ", parts);
                 }
-                Log.Message(string.Format("[CelesFD] {0}: cat={1} form={2} buy={3} guar={4} fame={5} validLevel={6} entries[{7}]",
-                    def.defName, def.category, def.form, def.isBuy, def.isGuaranteed, def.fameReward,
+                Log.Message(string.Format("[CelesFD] {0}: cat={1} buy={2} guar={3} fame={4} validLevel={5} entries[{6}]",
+                    def.defName, def.category, def.isBuy, def.isGuaranteed, def.fameReward,
                     def.validLevel != null ? string.Join(",", def.validLevel) : "(null)", entryInfo));
             }
         }
@@ -435,6 +435,26 @@ namespace CelesFeature
                     b.SupportDef != null ? b.SupportDef.defName : "(null)", b.phase, remaining, b.controllers.Count, b.Position));
             }
             if (live == 0) Log.Message("[CelesFD] No live support beacons");
+        }
+
+        // 限购（2026-10-24）：dev 辅助——输出/清空本存档限购计数
+        [DebugAction("CelesFD", "Market: log purchase counts")]
+        private static void LogMarketPurchaseCounts()
+        {
+            CelesFD_GameComponent gc = CelesFD_GameComponent.Instance;
+            if (gc == null) { Log.Message("[CelesFD] GC null"); return; }
+            if (gc.MarketPurchaseCounts.Count == 0) { Log.Message("[CelesFD] No market purchase counts"); return; }
+            foreach (var kv in gc.MarketPurchaseCounts)
+                Log.Message($"[CelesFD] purchase count {kv.Key} = {kv.Value}");
+        }
+
+        [DebugAction("CelesFD", "Market: reset purchase counts")]
+        private static void ResetMarketPurchaseCounts()
+        {
+            CelesFD_GameComponent gc = CelesFD_GameComponent.Instance;
+            if (gc == null) { Log.Message("[CelesFD] GC null"); return; }
+            gc.MarketPurchaseCounts.Clear();
+            Log.Message("[CelesFD] Market purchase counts cleared");
         }
     }
 }

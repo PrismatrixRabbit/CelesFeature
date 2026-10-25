@@ -30,6 +30,8 @@ namespace CelesFeature
             foreach (CelesFD_Order o in gc.MarketOrders)
             {
                 if (o.state != CelesFD_OrderState.Accepted || o.deadlineTick < 0) continue;
+                // 突发单未介入：超时无惩罚自动消失（§5.7），不计入过期警报
+                if (o.TemplateDef != null && o.TemplateDef.category == CelesFD_MarketCategory.Urgent && !o.intervened) continue;
                 long remain = o.deadlineTick - now;
                 if (remain >= GenDate.TicksPerDay && remain < WarnWindowTicks)
                     orderCount++;
@@ -67,6 +69,8 @@ namespace CelesFeature
             foreach (CelesFD_Order o in gc.MarketOrders)
             {
                 if (o.state != CelesFD_OrderState.Accepted || o.deadlineTick < 0) continue;
+                // 突发单未介入：超时无惩罚自动消失（§5.7），不计入过期警报
+                if (o.TemplateDef != null && o.TemplateDef.category == CelesFD_MarketCategory.Urgent && !o.intervened) continue;
                 if (o.deadlineTick - now < GenDate.TicksPerDay)   // 剩余 < 1 天
                     orderCount++;
             }

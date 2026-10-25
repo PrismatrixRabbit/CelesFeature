@@ -8,7 +8,7 @@ using Verse.Sound;   // PlayOneShotOnCamera 扩展方法（SoundStarter.cs:8，V
 namespace CelesFeature
 {
     // 交易页（M4 §6 UI 设计定稿；M5）
-    // 布局：左 50% = 顶栏（搜索+9筛选）→ 已接取区（条件显示）→ 订单区（双列卡片）→ 刷新按钮；右 50% = 购物车 70% + 结算 30%
+    // 布局：左 50% = 顶栏（搜索+7筛选）→ 已接取区（条件显示）→ 订单区（双列卡片）→ 刷新按钮；右 50% = 购物车 70% + 结算 30%
     public class CelesFD_Page_Trade : CelesFD_IPage, CelesFD_ISubPage
     {
         private const float TopBarHeight = 40f;
@@ -18,7 +18,7 @@ namespace CelesFeature
         private const float RefreshCooldown = 5f;     // 手动刷新冷却（§5.5，真实时间秒）
 
         private readonly QuickSearchWidget searchWidget = new QuickSearchWidget();
-        private readonly bool[] toggles = new bool[9];   // 9 筛选：0-4 类别 / 5-6 形态 / 7-8 方向（默认亮起=显示）
+        private readonly bool[] toggles = new bool[7];   // 7 筛选：0-4 类别 / 5-6 方向（默认亮起=显示）
         private CelesFD_Order selectedOrder;            // 选中订单（上方子页 description）
         private CelesFD_Order pendingAcceptOrder;       // 接取"确认？"态（失焦回退）
         private CelesFD_Order pendingAbandonOrder;      // 放弃确认态
@@ -91,7 +91,7 @@ namespace CelesFeature
         private void DrawLeftPane(Rect rect)
         {
             float curY = rect.y;
-            // 顶栏 40px：搜索（左 100px）+ 9 筛选（右）
+            // 顶栏 40px：搜索（左 100px）+ 7 筛选（右）
             Rect topBar = new Rect(rect.x, curY, rect.width, TopBarHeight);
             DrawTopBar(topBar);
             curY += TopBarHeight + CardGap;
@@ -123,10 +123,10 @@ namespace CelesFeature
             Rect searchRect = new Rect(rect.x, rect.y, 100f, rect.height);
             searchWidget.OnGUI(searchRect);
 
-            // 9 筛选 toggle（靠右）
+            // 7 筛选 toggle（靠右）
             float btnSize = Mathf.Min(26f, rect.height - 6f);
             float gap = 2f;
-            float totalW = 9 * btnSize + 8 * gap;
+            float totalW = 7 * btnSize + 6 * gap;
             float x = rect.xMax - totalW;
             float y = rect.y + (rect.height - btnSize) / 2f;
             DrawToggle(x, y, btnSize, 0, "CelesFD_Keyed_TradeFilterOpen");
@@ -139,13 +139,9 @@ namespace CelesFeature
             x += btnSize + gap;
             DrawToggle(x, y, btnSize, 4, "CelesFD_Keyed_TradeFilterUrgent");
             x += btnSize + gap;
-            DrawToggle(x, y, btnSize, 5, "CelesFD_Keyed_TradeFilterScattered");
+            DrawToggle(x, y, btnSize, 5, "CelesFD_Keyed_TradeFilterBuy");
             x += btnSize + gap;
-            DrawToggle(x, y, btnSize, 6, "CelesFD_Keyed_TradeFilterBulk");
-            x += btnSize + gap;
-            DrawToggle(x, y, btnSize, 7, "CelesFD_Keyed_TradeFilterBuy");
-            x += btnSize + gap;
-            DrawToggle(x, y, btnSize, 8, "CelesFD_Keyed_TradeFilterSell");
+            DrawToggle(x, y, btnSize, 6, "CelesFD_Keyed_TradeFilterSell");
         }
 
         private void DrawToggle(float x, float y, float size, int index, string key)
@@ -294,10 +290,7 @@ namespace CelesFeature
                 || (def.category == CelesFD_MarketCategory.EasterEgg && toggles[3])
                 || (def.category == CelesFD_MarketCategory.Urgent && toggles[4]);
             if (!catShow) return false;
-            bool formShow = (def.form == CelesFD_MarketForm.Scattered && toggles[5])
-                || (def.form == CelesFD_MarketForm.Bulk && toggles[6]);
-            if (!formShow) return false;
-            bool dirShow = (def.isBuy && toggles[7]) || (!def.isBuy && toggles[8]);
+            bool dirShow = (def.isBuy && toggles[5]) || (!def.isBuy && toggles[6]);
             return dirShow;
         }
 
@@ -415,7 +408,8 @@ namespace CelesFeature
             float keyTotal = cart.Sum(o => o.CalcPriceKey());
             float silverV = CelesFD_ShippingUtility.CalcTotalValue(cart);
             float massW = CelesFD_ShippingUtility.CalcTotalMass(cart);
-            float shipping = CelesFD_ShippingUtility.CalcShippingCost(silverV, massW) * (expediteOrder ? 2f : 1f);   // 加急 2x（确认）
+            // 与 GameComponent.TryPlaceShoppingOrder 同步：银参考价 ÷10 折信用额（10 银=1）
+            float shipping = CelesFD_ShippingUtility.CalcShippingCost(silverV, massW) * (expediteOrder ? 2f : 1f) / 10f;   // 加急 2x（确认）
             float creditBase = creditTotal + keyTotal * gc.KeyToCredit;
             float tax = CelesFD_ShippingUtility.CalcTax(creditBase);
             int taxFloor = Mathf.FloorToInt(tax);   // 用户裁决：总价计算用向下取整整数税金
@@ -541,14 +535,6 @@ namespace CelesFeature
             }
         }
 
-        // 双币种金额格式化（②：恒显双币种——保留密钥显示空间，密钥为 0 时显示"0 密钥"）
-        private static string FormatBoth(float credit, float key)
-        {
-            string s = "CelesFD_Keyed_CreditAmount".Translate(credit.ToString("0.##")).ToString();
-            s += " + " + "CelesFD_Keyed_KeyAmount".Translate(key.ToString("0.##")).ToString();
-            return s;
-        }
-
         // 可勾选文本行（②：Checkbox + Label 动态行高——文本一行/半行自动排布；返回实际行高供后续内容下移）
         private static float DrawCheckboxLabel(Rect rect, string label, ref bool value, float width)
         {
@@ -606,34 +592,34 @@ namespace CelesFeature
         }
 
         // 双币种金额划线+floor（货物报价/总价——各币种值独立划线；恒显双币种保留密钥空间；右对齐）
+        // 单位复用现有 CreditAmount / KeyAmount Keyed；不再在代码里拼接“信用额/密钥”，也不再搜索中文后缀定位划线。
         private static void DrawBothFloorAmount(Rect rect, float credit, float key, float size = CelesFD_UIConfig.FontMain)
         {
             string cText = BuildFloorText(credit);
             string kText = BuildFloorText(key);
-            string full = cText + " 信用额 + " + kText + " 密钥";
+            string cAmount = "CelesFD_Keyed_CreditAmount".Translate(cText).ToString();
+            string kAmount = "CelesFD_Keyed_KeyAmount".Translate(kText).ToString();
+            string full = cAmount + " + " + kAmount;
             // G22 缓存 alignment 冻结——克隆 + 显式右对齐（交易页对齐修复）
             GUIStyle style = CelesFD_UIConfig.CloneScaledStyle(size);
             style.alignment = TextAnchor.MiddleRight;
             GUI.Label(rect, full, style);
-            // 划线段定位（右对齐：从右往左）
-            float right = rect.xMax;
-            float kSuffixW = style.CalcSize(new GUIContent(" 密钥")).x;
-            float kTextW = style.CalcSize(new GUIContent(kText)).x;
+            // 划线段定位（右对齐：从右往左）。金额字符串由“数字 + 单位”组成，数字从各金额段左缘开始。
+            float kAmountW = style.CalcSize(new GUIContent(kAmount)).x;
+            float cAmountW = style.CalcSize(new GUIContent(cAmount)).x;
             float sepW = style.CalcSize(new GUIContent(" + ")).x;
-            float cSuffixW = style.CalcSize(new GUIContent(" 信用额")).x;
-            float cTextW = style.CalcSize(new GUIContent(cText)).x;
             float kExactW = key > Mathf.FloorToInt(key) ? style.CalcSize(new GUIContent(key.ToString("0.00"))).x : 0f;
             float cExactW = credit > Mathf.FloorToInt(credit) ? style.CalcSize(new GUIContent(credit.ToString("0.00"))).x : 0f;
+            float kAmountLeft = rect.xMax - kAmountW;
             if (kExactW > 0f)
             {
-                float kExactRight = right - kSuffixW - (kTextW - kExactW) - 2f;
-                Widgets.DrawLineHorizontal(kExactRight - kExactW, rect.y + rect.height / 2f, kExactW,
+                Widgets.DrawLineHorizontal(kAmountLeft, rect.y + rect.height / 2f, kExactW,
                     new Color(0.55f, 0.55f, 0.55f, 0.9f));
             }
+            float cAmountLeft = kAmountLeft - sepW - cAmountW;
             if (cExactW > 0f)
             {
-                float cExactRight = right - kSuffixW - kTextW - sepW - cSuffixW - (cTextW - cExactW) - 2f;
-                Widgets.DrawLineHorizontal(cExactRight - cExactW, rect.y + rect.height / 2f, cExactW,
+                Widgets.DrawLineHorizontal(cAmountLeft, rect.y + rect.height / 2f, cExactW,
                     new Color(0.55f, 0.55f, 0.55f, 0.9f));
             }
         }

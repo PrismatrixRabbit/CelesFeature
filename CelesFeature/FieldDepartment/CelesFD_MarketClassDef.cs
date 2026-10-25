@@ -16,13 +16,6 @@ namespace CelesFeature
         Urgent       // 突发（模块 D，预留）
     }
 
-    // 形态轴（v4.5：无合规校验，纯 XML 填写自由——设计层与视觉区分，钢铁也可作散货）
-    public enum CelesFD_MarketForm
-    {
-        Scattered,   // 散货（角标：左上三角）
-        Bulk         // 批发（角标：左上三角）
-    }
-
     // 订单项模板：一个 entry = 一份订单的候选抽取项（v4.4：保底每抽样 entry 生成一份独立订单）
     public class CelesFD_MarketEntry
     {
@@ -34,7 +27,7 @@ namespace CelesFeature
         //   SetAllow 进 allowedDefs（污染物品候选集——石质单展开为所有石块 def 而非纯货组，icon/品名错乱+装填放宽）。
         //   entry 层字段不参与 ResolveReferences，仅由 AssignStuffQuality（生成收窄）与 EntryFilterAllows（匹配检查）消费。
         public List<RimWorld.StuffCategoryDef> stuffCategoriesToAllow;   // 形态 A：类别宽单（如任意石质 [Stony]；RimWorld 命名空间非 Verse）
-        public IntRange thingAmount;               // 需求数量区间（形态轴数量自由填写，v4.5 无四界校验）
+        public IntRange thingAmount;               // 需求数量区间（v4.5 无四界校验）
         public float thingWeight = 1f;             // 抽取权重（Def 级按 validLevelWeightFactor，entry 级按 thingWeight）
         // 计价（entry 级，分币种共存 / 同类互斥，§3.2）
         public float? thingPriceCredit;            // 信用额单价
@@ -52,11 +45,10 @@ namespace CelesFeature
     {
         public string title;
         public CelesFD_MarketCategory category;
-        public CelesFD_MarketForm form;
         public bool isBuy;                         // true=星铃收购（玩家交付得报酬）| false=星铃出售（玩家支付得物资）
         public bool isGuaranteed;                  // true=保底订单（v4.4：每次刷新抽样生成多份独立订单，重置刷新）
-        public IntRange? guaranteedItemCount;      // 保底专属：每次刷新生成的订单份数（缺省 2~3）
-        public bool isLockable = true;             // 可否锁定豁免一次刷新（isGuaranteed 时忽略，Warning）
+        public IntRange? guaranteedItemCount;      // 保底专属：每次刷新生成的订单份数（缺省 1）
+        public int purchaseLimit;                  // 限购：0/缺省=不限；1=本存档一次；N=本存档 N 次
         public bool isSpecial;                     // 未来剧情特殊订单预留接口（B5，当前无实例）
         public int fameReward;                     // 整单声望（fame = round(fameReward × entry factor)，§3.2）
         public List<string> validLevel;            // 开放等级（UnlockLevelDef defName；保底豁免：isGuaranteed 时留空=全等级含 0 级）
@@ -92,7 +84,7 @@ namespace CelesFeature
 
         public override IEnumerable<string> ConfigErrors()
         {
-            // v4.5：形态轴/内容合规锚定校验已删除（纯 XML 填写自由）；仅保留数据完整性校验（D6：报错含 defName 与点位）
+            // v4.5：内容合规锚定校验已删除（纯 XML 填写自由）；仅保留数据完整性校验（D6：报错含 defName 与点位）
             foreach (string error in base.ConfigErrors())
                 yield return error;
 
@@ -186,9 +178,9 @@ namespace CelesFeature
             if (category == CelesFD_MarketCategory.EasterEgg && (easterEggChance <= 0f || easterEggChance > 1f))
                 yield return "EasterEgg def easterEggChance must be in (0,1] (defName=" + defName + ")";
 
-            // 常驻×锁定冗余（v4.1）：isGuaranteed 时 isLockable 忽略 → Warning（ConfigErrors 只收 Error，此处直接 Log.Warning）
-            if (isGuaranteed && isLockable)
-                Log.Warning("[CelesFD] guaranteed def ignores isLockable (defName=" + defName + ")");
+            // 限购：负值非法（0=不限）
+            if (purchaseLimit < 0)
+                yield return "purchaseLimit must be >= 0 (defName=" + defName + ")";
         }
     }
 }

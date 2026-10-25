@@ -197,8 +197,13 @@
         <Compile Include="IndustryModule\CelesIM_CompCrystalSeeder.cs" />
         <Compile Include="IndustryModule\CelesIM_CompCrystalTerrainSpread.cs" />
         <Compile Include="IndustryModule\CelesIM_CrystalFieldManager.cs" />
+        <Compile Include="IndustryModule\CelesIM_CrystalFieldView.cs" />
+        <Compile Include="IndustryModule\CelesIM_CrystalTreeConverter.cs" />
         <Compile Include="IndustryModule\CelesIM_CrystalCluster.cs" />
         <Compile Include="IndustryModule\CelesIM_CrystalGrowthUtility.cs" />
+        <Compile Include="IndustryModule\CelesIM_CrystalPlant.cs" />
+        <Compile Include="IndustryModule\CelesIM_LeaflessImmunePlant.cs" />
+        <Compile Include="IndustryModule\CelesIM_CompCrystalHarvestExtra.cs" />
         <Compile Include="IndustryModule\CelesIM_JobDriver_CorpseRefuel.cs" />
         <Compile Include="IndustryModule\CelesIM_WorkGiver_CorpseFuel.cs" />
         <Compile Include="IndustryModule\CelesIM_CompThreadConsumer.cs" />

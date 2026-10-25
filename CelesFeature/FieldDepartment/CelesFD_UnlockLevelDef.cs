@@ -26,6 +26,7 @@ namespace CelesFeature
         public bool sendLevelUpMessage = false;     // 首次到达该级是否发升级信（等级化适配 2026-09-27；默认 true=漏配安全方向：发送+回退通用文案）
         public string levelUpMessageTitle;         // 升级信标题（空 → 回退 CelesFD_Keyed_LevelUpTitle）
         public string levelUpMessageDesc;          // 升级信内容（空 → 回退 CelesFD_Keyed_LevelUpDesc）
+        public bool allowUrgentOrders = true;      // 允许突发订单（2026-10-24 裁决：默认 true=漏配安全方向；L0/L1 XML 显式 false）
     }
 
     // 开放等级顺序配置（Phase 2 遍历判定用，isBase 项兜底——2026-09-27 接线）

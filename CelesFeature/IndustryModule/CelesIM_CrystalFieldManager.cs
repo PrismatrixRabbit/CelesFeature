@@ -21,11 +21,13 @@ namespace CelesFeature
     // - 唯一地形写入口 SetCell；TerrainGrid.SetTerrain 只在本类 WriteTerrain 内出现。
     // - owner/birth 每格持久化；tips/fieldCheck 持久化；frontier/fillCandidates/union-find 由
     //   owner + 地形重建（Map.floodFiller 用于旧档归属）。
-    public class CelesIM_CrystalFieldManager : MapComponent
+    public class CelesIM_CrystalFieldManager : MapComponent, ICelesCrystalFieldView
     {
         private const int EmptyOwner = -1;    // 非晶体格
         private const int UnknownOwner = 0;   // 晶体格但无已知/活跃源（静态格、旧档无源分量）
         private const int CurrentSaveVersion = 1;
+
+        public event Action BeforeFieldOps;
 
         private sealed class SourceState
         {
@@ -33,13 +35,6 @@ namespace CelesFeature
             public ICelesCrystalSource Source;
             public bool Active;
             public bool InitialTipsGranted;
-        }
-
-        private struct TreeCandidate
-        {
-            public int CellIndex;
-            public ThingDef TreeDef;
-            public CelesIM_CompProperties_CrystalTerrainSpread Props;
         }
 
         // ---- 持久化 ----
@@ -77,8 +72,6 @@ namespace CelesFeature
         private readonly int[] deadDistance;
         private readonly Queue<int> bfsQueue = new Queue<int>();
         private bool deadHasAny;
-        private readonly HashSet<int> treeCandidateCells = new HashSet<int>();
-        private readonly List<TreeCandidate> treeCandidates = new List<TreeCandidate>();
 
         public CelesIM_CrystalFieldManager(Map map) : base(map)
         {
@@ -470,7 +463,7 @@ namespace CelesFeature
             if (componentsDirty)
                 RebuildAll();
             ValidateTips();
-            TryConvertBoundaryTrees();
+            BeforeFieldOps?.Invoke();
 
             int ops = settings.spreadPerCheck;
             for (int i = 0; i < ops; i++)
@@ -481,168 +474,6 @@ namespace CelesFeature
                     FillOne();
             }
             MaintainTips();
-        }
-
-        // ---------------- 开晶树转化 ----------------
-
-        // 每 check 在 ops 之前判定：只取当前 frontier 外侧的树，按局部密度给概率。
-        private void TryConvertBoundaryTrees()
-        {
-            if (settings == null)
-                return;
-            int maxPerCheck = settings.treeConvertMaxPerCheck;
-            if (maxPerCheck <= 0)
-                return;
-
-            treeCandidateCells.Clear();
-            treeCandidates.Clear();
-
-            foreach (int idx in frontier)
-            {
-                int sourceId = owner[idx];
-                if (!IsActiveSource(sourceId))
-                    continue;
-                if (!sources.TryGetValue(sourceId, out SourceState state) || state.Source == null)
-                    continue;
-                CelesIM_CompProperties_CrystalTerrainSpread props = state.Source.SpreadProps;
-                if (props == null || !props.canSpawnCrystalTrees || props.crystalTreeDef == null)
-                    continue;
-
-                IntVec3 cell = map.cellIndices.IndexToCell(idx);
-                int searchRadius = Mathf.Max(1, props.treeConvertRadius);
-                foreach (IntVec3 n in GenRadial.RadialCellsAround(cell, searchRadius, false))
-                {
-                    if (!n.InBounds(map))
-                        continue;
-                    int ni = map.cellIndices.CellToIndex(n);
-                    if (owner[ni] >= 0)
-                        continue;
-                    if (!treeCandidateCells.Add(ni))
-                        continue;
-                    TerrainDef terrain = map.terrainGrid.TerrainAt(n);
-                    if (IsFieldTerrain(terrain) || IsProtected(terrain))
-                        continue;
-                    Plant plant = n.GetPlant(map);
-                    if (!IsConvertibleTree(plant, props))
-                        continue;
-                    if (CountOpenNeighbors(ni) < props.treeMinOpenNeighbors)
-                        continue;
-                    treeCandidates.Add(new TreeCandidate
-                    {
-                        CellIndex = ni,
-                        TreeDef = props.crystalTreeDef,
-                        Props = props
-                    });
-                }
-            }
-
-            if (treeCandidates.Count == 0)
-                return;
-
-            int converted = 0;
-            for (int i = 0; i < treeCandidates.Count && converted < maxPerCheck; i++)
-            {
-                TreeCandidate candidate = treeCandidates[i];
-                CelesIM_CompProperties_CrystalTerrainSpread props = candidate.Props;
-                ThingDef treeDef = candidate.TreeDef;
-                if (props == null || treeDef == null)
-                    continue;
-                if (props.maxCrystalTreesOnMap > 0
-                    && map.listerThings.ThingsOfDef(treeDef).Count >= props.maxCrystalTreesOnMap)
-                    continue;
-
-                IntVec3 cell = map.cellIndices.IndexToCell(candidate.CellIndex);
-                float localTrees = CountConvertibleTreesAround(cell, props.treeDensityRadius, props);
-                float norm = props.treeDensityFullCount > 0
-                    ? Mathf.Clamp01(localTrees / (float)props.treeDensityFullCount)
-                    : 0f;
-                float chance = Mathf.Clamp01(props.treeConvertChance
-                    * (1f + props.treeDensityWeight * norm));
-                if (chance <= 0f || Rand.Value >= chance)
-                    continue;
-                if (ConvertTree(candidate))
-                    converted++;
-            }
-        }
-
-        private static bool IsConvertibleTree(Plant plant, CelesIM_CompProperties_CrystalTerrainSpread props)
-        {
-            if (props == null || plant == null || plant.Destroyed || plant.def == null
-                || plant.def.plant == null)
-                return false;
-            if (!plant.def.plant.IsTree)
-                return false;
-            if (props.ignoreSuperTrees && plant.def.plant.treeCategory == TreeCategory.Super)
-                return false;
-            if (props.treeBlacklist != null && props.treeBlacklist.Contains(plant.def))
-                return false;
-            return true;
-        }
-
-        private int CountOpenNeighbors(int idx)
-        {
-            IntVec3 cell = map.cellIndices.IndexToCell(idx);
-            int count = 0;
-            for (int d = 0; d < GenAdj.AdjacentCells.Length; d++)
-            {
-                IntVec3 n = cell + GenAdj.AdjacentCells[d];
-                if (!n.InBounds(map))
-                    continue;
-                int ni = map.cellIndices.CellToIndex(n);
-                if (owner[ni] >= 0)
-                    continue;
-                TerrainDef terrain = map.terrainGrid.TerrainAt(n);
-                if (IsFieldTerrain(terrain) || IsProtected(terrain))
-                    continue;
-                count++;
-            }
-            return count;
-        }
-
-        private int CountConvertibleTreesAround(IntVec3 center, int radius,
-            CelesIM_CompProperties_CrystalTerrainSpread props)
-        {
-            int count = 0;
-            foreach (IntVec3 cell in GenRadial.RadialCellsAround(center, radius, true))
-            {
-                if (!cell.InBounds(map))
-                    continue;
-                Plant plant = cell.GetPlant(map);
-                if (IsConvertibleTree(plant, props))
-                    count++;
-            }
-            return count;
-        }
-
-        private bool ConvertTree(TreeCandidate candidate)
-        {
-            IntVec3 cell = map.cellIndices.IndexToCell(candidate.CellIndex);
-            if (!cell.InBounds(map))
-                return false;
-            Plant plant = cell.GetPlant(map);
-            if (!IsConvertibleTree(plant, candidate.Props))
-                return false;
-            if (CountOpenNeighbors(candidate.CellIndex) < candidate.Props.treeMinOpenNeighbors)
-                return false;
-            if (cell.GetEdifice(map) != null)
-                return false;
-
-            List<Thing> things = cell.GetThingList(map);
-            for (int i = 0; i < things.Count; i++)
-            {
-                Thing thing = things[i];
-                if (thing == null || thing == plant)
-                    continue;
-                if (thing.def.IsBlueprint || thing.def.IsFrame)
-                    return false;
-            }
-
-            Thing tree = ThingMaker.MakeThing(candidate.TreeDef);
-            if (tree == null)
-                return false;
-            plant.Destroy(DestroyMode.Vanish);
-            GenSpawn.Spawn(tree, cell, map, WipeMode.Vanish);
-            return tree.Spawned;
         }
 
         // ---------------- Extend ----------------
@@ -1189,7 +1020,7 @@ namespace CelesFeature
             return count;
         }
 
-        private bool IsFieldTerrain(TerrainDef terrain)
+        public bool IsFieldTerrain(TerrainDef terrain)
         {
             return terrain != null && fieldTerrains.Contains(terrain);
         }
@@ -1199,10 +1030,35 @@ namespace CelesFeature
             return terrain != null && protectedTerrains.Contains(terrain);
         }
 
-        private bool IsActiveSource(int sourceId)
+        public bool IsProtectedTerrain(TerrainDef terrain)
+        {
+            return IsProtected(terrain);
+        }
+
+        public bool IsActiveSource(int sourceId)
         {
             return sourceId > 0 && sources.TryGetValue(sourceId, out SourceState state)
                 && state.Active;
+        }
+
+        public Map CurrentMap => map;
+        public IEnumerable<int> FrontierCells => frontier;
+        public CelesIM_CompProperties_CrystalTerrainSpread Settings => settings;
+
+        public int OwnerAt(int idx)
+        {
+            return idx >= 0 && idx < owner.Length ? owner[idx] : EmptyOwner;
+        }
+
+        public bool TryGetSource(int sourceId, out ICelesCrystalSource source)
+        {
+            if (sources.TryGetValue(sourceId, out SourceState state))
+            {
+                source = state.Source;
+                return source != null;
+            }
+            source = null;
+            return false;
         }
 
         private static bool IsCardinal(IntVec3 dir)

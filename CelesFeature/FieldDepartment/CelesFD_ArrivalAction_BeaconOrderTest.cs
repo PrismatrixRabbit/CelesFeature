@@ -96,8 +96,11 @@ namespace CelesFeature
                     int f = o.TemplateDef != null ? Mathf.RoundToInt(o.TemplateDef.fameReward * o.thingExtraFameFactor) : 0;
                     int c = Mathf.RoundToInt(o.CalcPriceCredit());
                     int k = Mathf.RoundToInt(o.CalcPriceKey());
+                    string keyRewardSuffix = k > 0
+                        ? "CelesFD_Keyed_KeyRewardSuffix".Translate(k).ToString()
+                        : "";
                     lines.Add("CelesFD_Keyed_OrderSuccessDesc"
-                        .Translate(o.ResolveLabel(), f, c, k > 0 ? "，密钥 +" + k : "").ToString());
+                        .Translate(o.ResolveLabel(), f, c, keyRewardSuffix).ToString());
                 }
                 Find.LetterStack.ReceiveLetter("CelesFD_Keyed_OrderSuccessTitle".Translate(),
                     string.Join("\n\n", lines), LetterDefOf.PositiveEvent, new GlobalTargetInfo(tile));
@@ -124,6 +127,7 @@ namespace CelesFeature
             int tradeVolume = Mathf.RoundToInt(order.CalcPriceCredit() + order.CalcPriceKey() * gc.KeyToCredit);
             gc.ModifyTradeVolume(tradeVolume);
             gc.NotifyOrderSucceeded(order);   // A5 L 重置为 1 + 外勤档案
+            gc.NotifyMarketPurchase(def);     // 限购（2026-10-24）：交付完成才计数；接取/放弃/逾期不计
             gc.MarketOrders.Remove(order);
             completed.Add(order);
             Log.Message($"[CelesFD] Order completed: fame +{fame}, credit +{credit}, key +{key}, tradeVolume +{tradeVolume}");

@@ -72,6 +72,11 @@ namespace CelesFeature
         }
 
         // [事实] 类同原版 CompPlantHarmRadius（CompPlantHarmRadius.cs:44-66）：倒计时 = 60/(πr²×freq)，rare 粒度换算
+        // [设计裁决 2026-10-23] 本 comp 是 CompTickRare（每 250 tick），HarmPlants 每次先减 250，
+        // 在树/尘晶柱半径 10.9~22.15 内 interval 约 3.5~14.6 tick，实际被压到约 1 次/250t
+        //（10 次/2500t）。这个“偏慢”的植物伤害频率是当前平衡的一部分，不是待修 bug。
+        // 不要改成原版逐 tick 的 plantHarmFrequencyPerArea 公式：同参数下约快 17 倍以上，
+        // 会破坏现状毒圈体验。父对话不要修。
         private void HarmPlants()
         {
             plantHarmTimer -= 250f;

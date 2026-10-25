@@ -184,9 +184,17 @@ namespace CelesFeature
         public void AddDynamicOption(CelesFD_ResolvedOption o) => dynamicOptions.Add(o);
 
         // 节点文本 {varName} 插值：优先 string 变量，否则 float 变量取整显示
+        // 测试钩子（2026-10-25）：整字段 {RULEPACK:包名:根词} → RulePack 文本；随后仅走普通变量插值（不再进本分支）
         public string ResolveNodeText(string text)
         {
             if (text.NullOrEmpty()) return text;
+            if (CelesFD_FlavorTextUtility.IsWholeFieldRulePackRef(text))
+            {
+                CelesFD_FlavorTextUtility.ExtractPackAndRoot(text, out string packName, out string rootKeyword);
+                string generated = CelesFD_FlavorTextUtility.ResolveRulePack(packName, rootKeyword);
+                //这是报错兜底
+                text = generated.NullOrEmpty() ? "锟斤拷锟斤拷锟斤拷▉▉▉▉解析失败！解析失败！请联系系统维修员Nitroglycfox" : generated;
+            }
             var sb = new StringBuilder(text.Length);
             for (int i = 0; i < text.Length; i++)
             {

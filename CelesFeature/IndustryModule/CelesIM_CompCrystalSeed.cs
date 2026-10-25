@@ -1,4 +1,5 @@
 using System.Collections.Generic;
+using UnityEngine;
 using RimWorld;
 using Verse;
 
@@ -11,6 +12,12 @@ namespace CelesFeature
         Affordance
     }
 
+    public enum CelesIM_CrystalConsumeRadiusMode
+    {
+        GrowRadius,
+        BlightRadius
+    }
+
     public class CelesIM_CompProperties_CrystalSeed : CelesIM_CompProperties_CrystalGrowth
     {
         public int attemptsLimit = 30;
@@ -19,6 +26,7 @@ namespace CelesFeature
 
         // 吞噬回增：范围内石块/尸体/Filth → 概率吞掉并补 attempts（可超 attemptsLimit）
         public bool consumeEnabled;
+        public CelesIM_CrystalConsumeRadiusMode consumeRadiusMode = CelesIM_CrystalConsumeRadiusMode.GrowRadius;
         public float consumeChance = 0.1f;
         public ThingCategoryDef stoneChunkCategory;
         public int stoneChunkGain = 15;
@@ -64,6 +72,14 @@ namespace CelesFeature
                     activeGraphic = Props.activeGraphicData.Graphic;
                 return activeGraphic;
             }
+        }
+
+        // XML 继承会把父 comps 排在子 comps 前；源活性必须在任何 PostSpawnSetup 之前就绪，
+        // 否则 spread comp 注册源时会误判失活并跳过初始尖端。读档不调用此钩子，仍用存档值。
+        public override void PostPostMake()
+        {
+            base.PostPostMake();
+            attemptsRemaining = Props.attemptsLimit;
         }
 
         public override void PostSpawnSetup(bool respawningAfterLoad)
@@ -123,8 +139,17 @@ namespace CelesFeature
             if (map == null)
                 return;
 
+            // 吸收半径可选跟随毒圈当前半径；无 blight comp 或尚未初始化时回退到 growRadius。
+            float radius = Props.growRadius;
+            if (Props.consumeRadiusMode == CelesIM_CrystalConsumeRadiusMode.BlightRadius)
+            {
+                CelesIM_CompCrystalBlight blight = parent.GetComp<CelesIM_CompCrystalBlight>();
+                if (blight != null && blight.CurrentRadius > 0f)
+                    radius = Mathf.Max(Props.growRadius, blight.CurrentRadius);
+            }
+
             consumeCandidates.Clear();
-            foreach (IntVec3 cell in GenRadial.RadialCellsAround(parent.Position, Props.growRadius, true))
+            foreach (IntVec3 cell in GenRadial.RadialCellsAround(parent.Position, radius, true))
             {
                 if (!cell.InBounds(map))
                     continue;
@@ -303,7 +328,7 @@ namespace CelesFeature
     }
 
     // [事实] 活跃/失活双贴图：覆写 Graphic（Plant.cs:470 范式）；XML graphicData = 失活态贴图
-    public class Celes_CrystalSeedThing : Building
+    public class Celes_CrystalSeedThing : Mineable
     {
         public override Graphic Graphic
         {

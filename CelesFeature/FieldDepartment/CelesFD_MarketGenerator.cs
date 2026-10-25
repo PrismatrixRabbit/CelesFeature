@@ -21,6 +21,7 @@ namespace CelesFeature
             // easterEgg 池已删（2026-08-15：彩蛋并入 open 池——前置满足入池）
             public List<CelesFD_MarketClassDef> guaranteed = new List<CelesFD_MarketClassDef>();
             public Dictionary<CelesFD_MarketEntry, int> repeatCount = new Dictionary<CelesFD_MarketEntry, int>();   // maxRepeat 运行期计数（每刷新重建）
+            public Dictionary<CelesFD_MarketClassDef, int> remainingByDef = new Dictionary<CelesFD_MarketClassDef, int>();   // 限购：本刷新剩余可生成份数（仅 purchaseLimit>0 的 Def）
         }
 
         // ═══ 主入口：七阶段流水线（周期/开局/手动刷新共用） ═══
@@ -132,7 +133,8 @@ namespace CelesFeature
                 // 保底分离（v4.4：不进常规池；validLevel 显式填全部等级为推荐实践，留空=全等级防御）
                 if (def.isGuaranteed)
                 {
-                    if (ValidForLevel(def, levelDefName)) pools.guaranteed.Add(def);
+                    if (ValidForLevel(def, levelDefName) && RemainingFor(gc, def) > 0)
+                        pools.guaranteed.Add(def);
                     continue;
                 }
 
@@ -155,6 +157,11 @@ namespace CelesFeature
                     if (gc.Fame < def.marketSpecialFameRequire || gc.TradeVolume < def.marketSpecialTradeRequire)
                         continue;
                 }
+
+                // 限购（2026-10-24）：本存档剩余可成交次数；0 → 不入池；>0 时记入本刷新预算
+                int remainingLimit = RemainingFor(gc, def);
+                if (remainingLimit <= 0) continue;
+                if (def.purchaseLimit > 0) pools.remainingByDef[def] = remainingLimit;
 
                 // maxRepeat 运行期计数初始化（v4.7：必须在 HasUsableEntryIn 之前——IsUsable 依赖计数存在）
                 foreach (CelesFD_MarketEntry e in def.includeThings)
@@ -188,15 +195,40 @@ namespace CelesFeature
             return levelDefName != null && def.validLevel.Contains(levelDefName);
         }
 
+        // 限购（2026-10-24）：本存档剩余可成交次数（0=不限 → int.MaxValue）
+        // 已成交（used）+ 清单内仍在途/锁定单（existing）都占用限购名额，保证市场不会超额出单；
+        // 未锁定的 Available 已在 Phase1Cleanup 删除，existing 只剩锁定存活与已接取。
+        private static int RemainingFor(CelesFD_GameComponent gc, CelesFD_MarketClassDef def)
+        {
+            if (def.purchaseLimit <= 0) return int.MaxValue;
+            int used = gc.GetMarketPurchaseCount(def.defName);
+            int existing = gc.MarketOrders.Count(o => o.templateDefName == def.defName);
+            return System.Math.Max(0, def.purchaseLimit - used - existing);
+        }
+
+        // 限购：本刷新生成一份后扣减（仅 purchaseLimit>0 的 Def 在 remainingByDef 中有条目）
+        private static void ConsumeRemaining(MarketPools pools, CelesFD_MarketClassDef def)
+        {
+            if (!pools.remainingByDef.TryGetValue(def, out int lim)) return;
+            pools.remainingByDef[def] = System.Math.Max(0, lim - 1);
+        }
+
         // ═══ Phase 4 保底（v4.4：每次刷新抽样 guaranteedItemCount 个 entry，每 entry 一份独立订单） ═══
         private static void Phase4Guaranteed(CelesFD_GameComponent gc, List<CelesFD_MarketClassDef> guaranteed)
         {
             foreach (CelesFD_MarketClassDef def in guaranteed)
             {
+                // 保底刷新闸（2026-10-24）：该 Def 还有单（锁定存活 / 已接取）→ 本轮不补；
+                // 位于 Phase1Cleanup 之后（未锁定的 Available 已删），因此不会把“即将删除”的单误判为存在。
+                if (gc.MarketOrders.Any(o => o.templateDefName == def.defName))
+                    continue;
+
                 List<CelesFD_MarketEntry> candidates = def.includeThings.Where(e => IsExpandable(e)).ToList();
                 if (candidates.Count == 0) continue;
 
-                int n = def.guaranteedItemCount?.RandomInRange ?? Rand.RangeInclusive(2, 3);
+                int n = def.guaranteedItemCount?.RandomInRange ?? 1;
+                n = System.Math.Min(n, RemainingFor(gc, def));   // 限购封顶
+                if (n <= 0) continue;
                 if (n > candidates.Count)
                 {
                     Log.Warning($"[CelesFD] {def.defName} guaranteedItemCount {n} exceeds entry count {candidates.Count}, taking all");
@@ -255,6 +287,7 @@ namespace CelesFeature
                         if (entry != null)
                         {
                             MakeOrderAndAdd(gc, def, entry);
+                            ConsumeRemaining(pools, def);
                             if (def.isBuy) openBuy--; else openSell--;
                         }
                     }
@@ -318,13 +351,16 @@ namespace CelesFeature
                     continue;
                 }
                 MakeOrderAndAdd(gc, def, entry);
+                ConsumeRemaining(pools, def);
             }
         }
 
         // ═══ OP_ExtractItem（M4 §4.3 两步定稿）：Def 权重（validLevelWeightFactor）→ entry 权重（thingWeight）→ filter 内等权重 ═══
         private static CelesFD_MarketClassDef PickDef(List<CelesFD_MarketClassDef> pool, bool? isBuy, MarketPools pools)
         {
-            var candidates = pool.Where(d => (!isBuy.HasValue || d.isBuy == isBuy.Value) && HasUsableEntryIn(d, pools)).ToList();
+            var candidates = pool.Where(d => (!isBuy.HasValue || d.isBuy == isBuy.Value)
+                && HasUsableEntryIn(d, pools)
+                && (!pools.remainingByDef.TryGetValue(d, out int lim) || lim > 0)).ToList();
             if (candidates.Count == 0) return null;
             return candidates.TryRandomElementByWeight(d => d.validLevelWeightFactor, out var def) ? def : null;
         }
@@ -420,6 +456,9 @@ namespace CelesFeature
             {
                 if (def.category != CelesFD_MarketCategory.Urgent || def.includeThings == null) continue;
                 if (!ValidForLevel(def, levelDefName)) continue;
+                if (!gc.MarketDefHasRemaining(def)) continue;   // 限购已满
+                // 限购 Def：已有订单（履约中）时不再生成第二份，防同单多份已接取
+                if (def.purchaseLimit > 0 && gc.MarketOrders.Any(o => o.templateDefName == def.defName)) continue;
                 foreach (CelesFD_MarketEntry e in def.includeThings)
                     if (GetExpand(e) is List<ThingDef> exp && exp.Count > 0)
                         candidates.Add((def, e));

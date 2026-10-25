@@ -71,6 +71,7 @@ namespace CelesFeature
 
         // ═══ M2：市场与订单（v4.3 D1 单 List 队列；刷新触发） ═══
         public List<CelesFD_Order> MarketOrders = new List<CelesFD_Order>();   // 单市场队列（category/isBuy 字段过滤；接取=状态翻转）
+        public Dictionary<string,int> MarketPurchaseCounts = new Dictionary<string,int>();   // 限购计数（defName → 本存档累计成交次数）
         public long LastMarketRefreshTick = -1;    // 上次市场刷新时刻（-1 = 未刷新，开局无条件一次）
         [Unsaved]
         public float LastManualRefreshRealTime = -1f;   // 手动刷新冷却时间戳（真实时间，不随暂停；游戏会话内持续）
@@ -124,6 +125,7 @@ namespace CelesFeature
             Scribe_Collections.Look(ref DialogueHistory, "CFD_DialogueHistory", LookMode.Deep);
             Scribe_Values.Look(ref CurrentNewsText, "CFD_CurrentNewsText", null);
             Scribe_Collections.Look(ref MarketOrders, "CFD_MarketOrders", LookMode.Deep);
+            Scribe_Collections.Look(ref MarketPurchaseCounts, "CFD_MarketPurchaseCounts", LookMode.Value, LookMode.Value);
             Scribe_Values.Look(ref LastMarketRefreshTick, "CFD_LastMarketRefreshTick", -1L);
             Scribe_Values.Look(ref ManualRefreshCount, "CFD_ManualRefreshCount", 0);
             Scribe_Collections.Look(ref AcquiredLevels, "CFD_AcquiredLevels", LookMode.Value);
@@ -144,6 +146,7 @@ namespace CelesFeature
             Scribe_Values.Look(ref ApologySkipped, "CFD_ApologySkipped", false);
             Scribe_Values.Look(ref BeaconEstablished, "CFD_BeaconEstablished", false);
             if (MarketOrders == null) MarketOrders = new List<CelesFD_Order>();
+            if (MarketPurchaseCounts == null) MarketPurchaseCounts = new Dictionary<string,int>();
             if (AcquiredLevels == null) AcquiredLevels = new HashSet<int>();
             if (ShoppingCart == null) ShoppingCart = new List<CelesFD_Order>();
             if (DialogueHistory == null) DialogueHistory = new List<CelesFD_DialogueEntry>();
@@ -917,7 +920,8 @@ namespace CelesFeature
                 if (def == null) return false;
                 int slots = GetSlotsFor(def.category, def.isBuy);
                 int locked = MarketOrders.Count(o => o.IsLocked && o.state == CelesFD_OrderState.Available
-                    && o.TemplateDef != null && o.TemplateDef.category == def.category && o.TemplateDef.isBuy == def.isBuy);
+                    && o.TemplateDef != null && !o.TemplateDef.isGuaranteed
+                    && o.TemplateDef.category == def.category && o.TemplateDef.isBuy == def.isBuy);
                 if (locked >= slots) return false;   // 满员禁用（P1）
             }
             order.IsLocked = !order.IsLocked;
@@ -973,11 +977,26 @@ namespace CelesFeature
             foreach (CelesFD_Order o in ShoppingCart)
                 if (o.FirstThingDef != null) validOrders.Add(o);
             if (validOrders.Count == 0) return false;   // 全部无效（Def 已删）：不扣款直接失败
+            // 限购预检（2026-10-24）：按 def 分组，车内份数 + 已成交 > purchaseLimit → 整单拒绝（生成闸正常不会超，防御旧档/残留）
+            foreach (var g in validOrders
+                .Where(o => o.TemplateDef != null && o.TemplateDef.purchaseLimit > 0)
+                .GroupBy(o => o.TemplateDef.defName))
+            {
+                CelesFD_MarketClassDef def = g.First().TemplateDef;
+                if (GetMarketPurchaseCount(def.defName) + g.Count() > def.purchaseLimit)
+                {
+                    string label = def.title.NullOrEmpty() ? def.defName : def.title;
+                    Messages.Message("CelesFD_Keyed_MarketPurchaseLimit".Translate(label, def.purchaseLimit),
+                        MessageTypeDefOf.RejectInput);
+                    return false;
+                }
+            }
             float creditTotal = validOrders.Sum(o => o.CalcPriceCredit());
             float keyTotal = validOrders.Sum(o => o.CalcPriceKey());
             float silverV = CelesFD_ShippingUtility.CalcTotalValue(validOrders);
             float massW = CelesFD_ShippingUtility.CalcTotalMass(validOrders);
-            float shipping = CelesFD_ShippingUtility.CalcShippingCost(silverV, massW) * (expedited ? 2f : 1f);   // 加急 2x（确认）
+            // 运费公式输出银参考价（V=ΣMV 银）→ ÷10 折信用额（10 银=1；24 号 §5.4）
+            float shipping = CelesFD_ShippingUtility.CalcShippingCost(silverV, massW) * (expedited ? 2f : 1f) / 10f;   // 加急 2x（确认）
             float creditBase = creditTotal + keyTotal * KeyToCredit;
             float tax = CelesFD_ShippingUtility.CalcTax(creditBase);   // 税归信用额侧（用户裁决：密钥非特殊高价值货币）
             int creditPay = Mathf.RoundToInt(creditTotal) + Mathf.FloorToInt(tax) + Mathf.FloorToInt(shipping);
@@ -1017,9 +1036,19 @@ namespace CelesFeature
             }
             InTransitList.Add(lo);
             ShoppingCart.Clear();
+            // 限购计数（2026-10-24）：付款成功、移出市场后计数（余额不足/空车/无效订单已提前 return，不计）
+            foreach (CelesFD_Order o in validOrders)
+                NotifyMarketPurchase(o.TemplateDef);
             if (notifyArrival)
+            {
+                // 复用原版 Period 键，避免在代码里硬编码“1 小时 / 24 小时”。
+                // 注意 60000 tick 不适合 ToStringTicksToPeriod（会显示 1 天），这里保留 24 小时语义。
+                string periodLabel = expedited
+                    ? "Period1Hour".Translate().ToString()
+                    : "PeriodHours".Translate(24).ToString();
                 Find.LetterStack.ReceiveLetter("CelesFD_Keyed_OrderPlacedTitle".Translate(),
-                    "CelesFD_Keyed_OrderPlacedDesc".Translate(expedited ? "1 小时" : "24 小时"), LetterDefOf.NeutralEvent);
+                    "CelesFD_Keyed_OrderPlacedDesc".Translate(periodLabel), LetterDefOf.NeutralEvent);
+            }
             Log.Message($"[CelesFD] Order placed: {lo.items.Count} item(s) merged in transit, credit -{creditPay}, key -{keyPay}");
             return true;
         }
@@ -1113,6 +1142,21 @@ namespace CelesFeature
             PunishmentLevel = 1;
             FailCount = 0;   // 任意订单成功重置违约计数（用户意图 2026-09-24；旧档带入值自此自愈）
             ArchiveAdd(order, success: true);
+        }
+
+        // ═══ 限购（2026-10-24）：本存档累计成交次数（def 级，key=defName） ═══
+        public int GetMarketPurchaseCount(string defName)
+            => !defName.NullOrEmpty() && MarketPurchaseCounts.TryGetValue(defName, out int n) ? n : 0;
+
+        public bool MarketDefHasRemaining(CelesFD_MarketClassDef def)
+            => def != null && (def.purchaseLimit <= 0 || GetMarketPurchaseCount(def.defName) < def.purchaseLimit);
+
+        public void NotifyMarketPurchase(CelesFD_MarketClassDef def)
+        {
+            if (def == null || def.purchaseLimit <= 0) return;
+            int n = GetMarketPurchaseCount(def.defName) + 1;
+            MarketPurchaseCounts[def.defName] = n;
+            Log.Message($"[CelesFD] Market purchase counted: {def.defName} {n}/{def.purchaseLimit}");
         }
 
         // 当前有效等级的最大承接订单量（§5.2）

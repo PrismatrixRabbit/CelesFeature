@@ -21,6 +21,7 @@ namespace CelesFeature
         private Vector2 supportScrollPos;
         private Vector2 checkoutScrollPos;
         private Vector2 infoScrollPos;       // ？帮助长文滚动（协议化 Info×3）
+        private Vector2 detailScrollPos;     // R-06：选中支援详情滚动
         private bool pendingRefresh;                    // 刷新确认态
         private Rect refreshConfirmRect;
         private float weaponCardH = CelesFD_UIConfig.CardMinHeight;   // 左栏卡片高（右栏人员卡共用——高度一致裁决）
@@ -32,6 +33,7 @@ namespace CelesFeature
             drafts.Clear();
             selectedSupport = null;
             pendingRefresh = false;
+            pendingRecallDef = null;   // R-10：离开页面清掉“确认召回”半状态
             personnelDays.Clear();
             infoActive = false;
         }
@@ -85,7 +87,7 @@ namespace CelesFeature
             float cardW = (rect.width - CardGap - 16f - 4f) / 2f;   // 预留滚动条 16px + 间隙
             float cardH = Mathf.Max(cardW / CelesFD_UIConfig.CardAspect, CelesFD_UIConfig.CardMinHeight);
             weaponCardH = cardH;   // 右栏人员卡共用（高度一致裁决）
-            float levelHeaderH = CelesFD_UIConfig.ScaledLineHeight(CelesFD_UIConfig.FontSub) + 7f;
+            float levelHeaderH = CelesFD_UIConfig.LevelHeaderHeight;   // R-05：与 DrawLevelHeader 返回值一致
             float contentH = 0f;
             foreach (var group in levelGroups)
             {
@@ -127,17 +129,28 @@ namespace CelesFeature
             // 文本（左）
             Rect labelRect = new Rect(rect.x, rect.y, rect.width * 0.6f, rect.height);
             Widgets.Label(labelRect, "CelesFD_Keyed_ArmoryQuotaLine".Translate(remaining, cap));
-            // 刷新按钮（右）
-            int cost = 2 * gc.weaponRefreshCount + 2;
+            // 刷新按钮（右）——R-07：冷却/余额失败前置，按钮灰显并给 reason
+            AcceptanceReport canRefresh = gc.CanManualWeaponRefresh(out int cost);
             string btnLabel = "CelesFD_Keyed_ArmoryRefreshButton".Translate(cost);
             Rect btnRect = new Rect(rect.xMax - 140f, rect.y, 140f, rect.height);
-            if (pendingRefresh)
+            if (!canRefresh.Accepted)
+            {
+                pendingRefresh = false;
+                GUI.color = new Color(0.5f, 0.5f, 0.5f, 0.9f);
+                Widgets.ButtonText(btnRect, btnLabel, active: false);
+                GUI.color = Color.white;
+                TooltipHandler.TipRegion(btnRect, canRefresh.Reason);
+            }
+            else if (pendingRefresh)
             {
                 // 确认态
                 refreshConfirmRect = btnRect;
                 if (Widgets.ButtonText(btnRect, "CelesFD_Keyed_ArmoryRefreshConfirm".Translate(), true, true, Color.yellow))
                 {
-                    if (gc.TryManualWeaponRefresh()) pendingRefresh = false;
+                    AcceptanceReport report = gc.TryManualWeaponRefresh();
+                    pendingRefresh = false;
+                    if (!report.Accepted)
+                        Messages.Message(report.Reason, MessageTypeDefOf.RejectInput, false);
                 }
                 // 失焦回退
                 if (Event.current.type == EventType.MouseDown && !btnRect.Contains(Event.current.mousePosition))
@@ -239,6 +252,8 @@ namespace CelesFeature
             if (Widgets.ButtonInvisible(rect, false))
             {
                 selectedSupport = def;
+                infoActive = false;   // R-09：选中卡必须让帮助正文让位
+                detailScrollPos = Vector2.zero;
             }
         }
 
@@ -252,7 +267,10 @@ namespace CelesFeature
         {
             // 30px 顶部条带（同武备侧额度条带高度——空隙）+ 右上 ？按钮（正方 30px）
             if (CelesFD_UIConfig.DrawHelpButton(rect.xMax - 24f, rect.y, 24f))
+            {
                 infoActive = !infoActive;
+                infoScrollPos = Vector2.zero;
+            }
 
             int currentLevel = gc.GetEffectiveLevel();
             int maxShowLevel = currentLevel + 1;
@@ -269,7 +287,7 @@ namespace CelesFeature
             }
 
             float cardH = weaponCardH;   // 卡高与武备页一致（左栏先绘已存）
-            float headerH = CelesFD_UIConfig.ScaledLineHeight(CelesFD_UIConfig.FontSub) + 7f;
+            float headerH = CelesFD_UIConfig.LevelHeaderHeight;   // R-05：与 helper 实际返回一致
             float contentH = 10f;
             foreach (var group in levelGroups)
                 contentH += headerH + group.Count() * (cardH + CardGap);
@@ -345,11 +363,15 @@ namespace CelesFeature
                 if (pendingRecallDef == def.defName && Event.current.type == EventType.MouseDown
                     && !ctrl.Contains(Event.current.mousePosition)) pendingRecallDef = null;
             }
-            else if (orderPhase != null)   // Transit / Incoming——未抵达：灰显可点提示"即将抵达"
+            else if (orderPhase != null)   // Transit / Incoming——未抵达：不可召回
             {
+                if (pendingRecallDef == def.defName) pendingRecallDef = null;   // R-10：阶段变化清半状态
+                string unavailable = orderPhase == CelesFD_PersonnelOrder.Phase.Incoming
+                    ? "CelesFD_Keyed_PersonnelRecallIncoming".Translate()
+                    : "CelesFD_Keyed_PersonnelRecallInTransit".Translate();
                 GUI.color = new Color(0.5f, 0.5f, 0.5f, 0.9f);
-                if (Widgets.ButtonText(ctrl, "CelesFD_Keyed_PersonnelEarlyRecall".Translate(), drawBackground: true))
-                    Messages.Message("CelesFD_Keyed_PersonnelNotArrived".Translate(), MessageTypeDefOf.RejectInput, false);
+                Widgets.ButtonText(ctrl, unavailable, active: false);
+                TooltipHandler.TipRegion(ctrl, "CelesFD_Keyed_PersonnelNotArrived".Translate().ToString());
                 GUI.color = Color.white;
             }
             else
@@ -375,6 +397,7 @@ namespace CelesFeature
             {
                 selectedSupport = def;
                 infoActive = false;
+                detailScrollPos = Vector2.zero;
             }
         }
 
@@ -483,8 +506,13 @@ namespace CelesFeature
                 "CelesFD_Keyed_AgreeArmory".Translate(), ref agree, 210f);
             agreeArmory = agree;
             Rect btnRect = new Rect(rect.xMax - 140f, curY, 140f, rect.height * 0.3f);
-            // 交易页三行模式（前染 GUI.color → 按钮 → 恢复）——textColor 参数只染文字不染背景（根因修正）
-            GUI.color = hasContent && agreeArmory ? Color.white : new Color(0.5f, 0.5f, 0.5f, 0.9f);
+            // R-08：先算原因；若只有无效武备草稿则灰显，混合人员单仍允许点击（武备失败不阻塞人员）。
+            AcceptanceReport supportCan = draftItems.Count > 0
+                ? gc.CanSubmitSupportOrder(drafts)
+                : AcceptanceReport.WasAccepted;
+            bool onlyInvalidSupport = draftItems.Count > 0 && !supportCan.Accepted && personnelItems.Count == 0;
+            GUI.color = hasContent && agreeArmory && !onlyInvalidSupport
+                ? Color.white : new Color(0.5f, 0.5f, 0.5f, 0.9f);
             if (Widgets.ButtonText(btnRect, "CelesFD_Keyed_ArmoryCheckout".Translate(), drawBackground: true))
             {
                 if (!agreeArmory)
@@ -497,12 +525,29 @@ namespace CelesFeature
                     Messages.Message("CelesFD_Keyed_ArmoryCheckoutEmpty".Translate(), MessageTypeDefOf.RejectInput, false);
                     return;
                 }
+
                 bool anySuccess = false;
-                if (draftItems.Count > 0 && gc.TrySubmitSupportOrder(drafts))
+                if (draftItems.Count > 0)
                 {
-                    drafts.Clear();
-                    anySuccess = true;
+                    if (!supportCan.Accepted)
+                    {
+                        Messages.Message(supportCan.Reason, MessageTypeDefOf.RejectInput, false);
+                    }
+                    else
+                    {
+                        AcceptanceReport report = gc.TrySubmitSupportOrder(drafts);
+                        if (report.Accepted)
+                        {
+                            drafts.Clear();
+                            anySuccess = true;
+                        }
+                        else
+                        {
+                            Messages.Message(report.Reason, MessageTypeDefOf.RejectInput, false);
+                        }
+                    }
                 }
+
                 foreach (var kv in personnelItems.ToList())
                 {
                     CelesFD_SupportDef def = DefDatabase<CelesFD_SupportDef>.GetNamedSilentFail(kv.Key);
@@ -531,7 +576,7 @@ namespace CelesFeature
             // ？帮助：武备+人员完整介绍（wordWrap 长文）
             if (infoActive)
             {
-                CelesFD_UIConfig.DrawInfoText(inner, "CelesFD_Keyed_InfoArmory".Translate(), ref infoScrollPos);
+                CelesFD_UIConfig.DrawDetailPanel(rect, null, "CelesFD_Keyed_InfoArmory".Translate(), ref infoScrollPos);
                 return;
             }
 
@@ -542,7 +587,6 @@ namespace CelesFeature
             }
             CelesFD_GameComponent gc = CelesFD_GameComponent.Instance;
             var sb = new System.Text.StringBuilder();
-            sb.AppendLine(selectedSupport.LabelCap);
             // 人员支援详情（五行价格 + 抵达模式 + 停留上限 + 构成）
             if (selectedSupport.supportType == CelesFD_SupportType.Personnel)
             {
@@ -592,7 +636,7 @@ namespace CelesFeature
                 }
             }
             if (!selectedSupport.description.NullOrEmpty()) sb.AppendLine(selectedSupport.description);
-            Widgets.Label(inner, sb.ToString().TrimEnd('\n'));
+            CelesFD_UIConfig.DrawDetailPanel(rect, selectedSupport.LabelCap, sb.ToString().TrimEnd('\n'), ref detailScrollPos);
         }
 
         // ═══ 价格格式化 helper（W-5 清理：3 处重复 → 1 处定义） ═══

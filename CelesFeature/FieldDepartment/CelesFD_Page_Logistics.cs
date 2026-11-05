@@ -23,6 +23,7 @@ namespace CelesFeature
         private Vector2 inTransitScrollPos;
         private Vector2 historyScrollPos;
         private Vector2 infoScrollPos;   // ？帮助长文滚动（协议化 Info×3）
+        private Vector2 detailScrollPos; // R-06：物流状态详情滚动
         private bool infoActive;   // ？帮助（R-1 UI 改造：子页显示物流页机制介绍）
 
 
@@ -164,7 +165,11 @@ namespace CelesFeature
         private void DrawHistory(Rect rect, CelesFD_GameComponent gc)
         {
             Widgets.Label(new Rect(rect.x, rect.y, rect.width - 30f, 24f), "CelesFD_Keyed_LogisticsHistory".Translate());
-            if (CelesFD_UIConfig.DrawHelpButton(rect.xMax - 24f, rect.y, 24f)) infoActive = !infoActive;
+            if (CelesFD_UIConfig.DrawHelpButton(rect.xMax - 24f, rect.y, 24f))
+            {
+                infoActive = !infoActive;
+                infoScrollPos = Vector2.zero;
+            }
             Rect listRect = new Rect(rect.x, rect.y + 26f, rect.width, rect.yMax - (rect.y + 26f));
             CelesFD_UIConfig.CalcCardGrid(listRect, gc.OrderArchive.Count, out float cardW, out float cardH, out float totalH);
             float contentH = Mathf.Max(listRect.height, totalH);
@@ -208,14 +213,12 @@ namespace CelesFeature
         public void DrawSubPage(Rect rect)
         {
             Widgets.DrawMenuSection(rect);
-            Rect inner = rect.ContractedBy(10f);
             // ？帮助（R-1 UI 改造）优先：物流页机制介绍（替代常态站点状态）
             if (infoActive)
             {
-                CelesFD_UIConfig.DrawInfoText(inner, "CelesFD_Keyed_InfoLogistics".Translate(), ref infoScrollPos);
+                CelesFD_UIConfig.DrawDetailPanel(rect, null, "CelesFD_Keyed_InfoLogistics".Translate(), ref infoScrollPos);
                 return;
             }
-            Widgets.Label(new Rect(inner.x, inner.y, inner.width, 24f), "CelesFD_Keyed_LogisticsStatus".Translate());
 
             List<Settlement> stations = CelesFD_BeaconUtility.GetStations();   // 站数极少，每帧查询可接受；量大时实现期缓存
             string body;
@@ -231,11 +234,7 @@ namespace CelesFeature
                 body = "CelesFD_Keyed_LogisticsDefault".Translate(s.Label, CelesFD_BeaconUtility.FormatStationDescription(s), status);
             }
 
-            Rect textRect = new Rect(inner.x, inner.y + 26f, inner.width, inner.height - 26f);
-            bool prevWrap = Text.WordWrap;
-            Text.WordWrap = true;
-            GUI.Label(textRect, body, Text.CurFontStyle);
-            Text.WordWrap = prevWrap;
+            CelesFD_UIConfig.DrawDetailPanel(rect, "CelesFD_Keyed_LogisticsStatus".Translate(), body, ref detailScrollPos);
         }
 
         public void Notify_Deactivated() { infoActive = false; }   // R-1 风格批：切页重置 ？态

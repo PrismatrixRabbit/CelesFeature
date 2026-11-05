@@ -130,109 +130,158 @@ namespace CelesFeature
             float bldPassB = projB?.damageDef?.buildingDamageFactorPassable ?? 1f;
             float bldImpA = projA?.damageDef?.buildingDamageFactorImpassable ?? 1f;
             float bldImpB = projB?.damageDef?.buildingDamageFactorImpassable ?? 1f;
-                        // ③ 构建模式 A / B 的条目列表
+                        // ③ 构建模式 A / B / 共同条目
             List<StatDrawEntry> entriesA = new List<StatDrawEntry>();
             List<StatDrawEntry> entriesB = new List<StatDrawEntry>();
+            List<StatDrawEntry> commonEntries = new List<StatDrawEntry>();
 
             int priA = 5509;
             int priB = 5489;
+            int priCommon = 5388;
 
-            // 伤害 — 始终 2 份
-            entriesA.Add(DamageEntry(cat, dmgA, projA, req, priA--));
-            entriesB.Add(DamageEntry(cat, dmgB, projB, req, priB--));
-
-            // 额外伤害 — 0/非0 规则
-            if (extA > 0f || extB > 0f)
+            // 相同值进共同区；不同值进 A/B；null 表示该侧不存在此 stat。
+            void AddPair(
+                Func<int, StatDrawEntry> makeA,
+                Func<int, StatDrawEntry> makeB,
+                bool sameValue,
+                bool commonWhenEqual)
             {
-                if (extA > 0f)
+                if (makeA == null && makeB == null)
+                    return;
+
+                if (makeA == null)
                 {
-                    var entryA = ExtraDamageEntry(cat, projA, extA, priA);
-                    if (entryA != null) entriesA.Add(entryA);
-                    priA--;
+                    entriesB.Add(makeB(priB--));
+                    return;
                 }
-                if (extB > 0f)
+
+                if (makeB == null)
                 {
-                    var entryB = ExtraDamageEntry(cat, projB, extB, priB);
-                    if (entryB != null) entriesB.Add(entryB);
-                    priB--;
+                    entriesA.Add(makeA(priA--));
+                    return;
                 }
+
+                if (sameValue && commonWhenEqual)
+                {
+                    // 共同条目必须用 priCommon；5388 < 分隔线 5389
+                    commonEntries.Add(makeA(priCommon--));
+                    return;
+                }
+
+                entriesA.Add(makeA(priA--));
+                entriesB.Add(makeB(priB--));
             }
 
-            // 建筑伤害 — 1.0/非 1.0 规则
-            // [事实] 5410/5430/5420 各有独立的翻译 Key（ThingDef.md:2148-2158）
-            if (!Mathf.Approximately(bldA, 1f) || !Mathf.Approximately(bldB, 1f))
+            // 伤害 — 保持 A/B 两份
+            AddPair(
+                p => DamageEntry(cat, dmgA, projA, req, p),
+                p => DamageEntry(cat, dmgB, projB, req, p),
+                sameValue: false,
+                commonWhenEqual: false);
+
+            // 额外伤害 — 只有存在侧显示；签名相同才合并
+            string extSigA = ExtraDamageSignature(projA);
+            string extSigB = ExtraDamageSignature(projB);
+            Func<int, StatDrawEntry> makeExtA = null;
+            Func<int, StatDrawEntry> makeExtB = null;
+            if (extSigA != "")
+                makeExtA = p => ExtraDamageEntry(cat, projA, extA, p);
+            if (extSigB != "")
+                makeExtB = p => ExtraDamageEntry(cat, projB, extB, p);
+
+            AddPair(
+                makeExtA,
+                makeExtB,
+                sameValue: extSigA == extSigB,
+                commonWhenEqual: true);
+
+            // 建筑伤害 — 相同非 1 才合并；不同只显示非 1 侧
+            void AddBuildingStat(float a, float b, string label, string explanationKey)
             {
-                if (!Mathf.Approximately(bldA, 1f))
-                    entriesA.Add(BuildingDmgEntry(cat, "BuildingDamageFactor".Translate(),
-                        "BuildingDamageFactorExplanation".Translate(), bldA, priA--));
-                if (!Mathf.Approximately(bldB, 1f))
-                    entriesB.Add(BuildingDmgEntry(cat, "BuildingDamageFactor".Translate(),
-                        "BuildingDamageFactorExplanation".Translate(), bldB, priB--));
-            }
-            if (!Mathf.Approximately(bldPassA, 1f) || !Mathf.Approximately(bldPassB, 1f))
-            {
-                if (!Mathf.Approximately(bldPassA, 1f))
-                    entriesA.Add(BuildingDmgEntry(cat, "BuildingDamageFactorPassable".Translate(),
-                        "BuildingDamageFactorPassableExplanation".Translate(), bldPassA, priA--));
-                if (!Mathf.Approximately(bldPassB, 1f))
-                    entriesB.Add(BuildingDmgEntry(cat, "BuildingDamageFactorPassable".Translate(),
-                        "BuildingDamageFactorPassableExplanation".Translate(), bldPassB, priB--));
-            }
-            if (!Mathf.Approximately(bldImpA, 1f) || !Mathf.Approximately(bldImpB, 1f))
-            {
-                if (!Mathf.Approximately(bldImpA, 1f))
-                    entriesA.Add(BuildingDmgEntry(cat, "BuildingDamageFactorImpassable".Translate(),
-                        "BuildingDamageFactorImpassableExplanation".Translate(), bldImpA, priA--));
-                if (!Mathf.Approximately(bldImpB, 1f))
-                    entriesB.Add(BuildingDmgEntry(cat, "BuildingDamageFactorImpassable".Translate(),
-                        "BuildingDamageFactorImpassableExplanation".Translate(), bldImpB, priB--));
+                bool hasA = !Mathf.Approximately(a, 1f);
+                bool hasB = !Mathf.Approximately(b, 1f);
+
+                Func<int, StatDrawEntry> makeA = null;
+                Func<int, StatDrawEntry> makeB = null;
+                if (hasA)
+                    makeA = p => BuildingDmgEntry(cat, label, explanationKey, a, p);
+                if (hasB)
+                    makeB = p => BuildingDmgEntry(cat, label, explanationKey, b, p);
+
+                AddPair(
+                    makeA,
+                    makeB,
+                    sameValue: Mathf.Approximately(a, b),
+                    commonWhenEqual: true);
             }
 
-            // 抑止能力 — 条件 1/2
-            if (!Mathf.Approximately(spA, spB))
-            {
-                entriesA.Add(StoppingPowerEntry(cat, spA, req, priA--));
-                entriesB.Add(StoppingPowerEntry(cat, spB, req, priB--));
-            }
+            AddBuildingStat(bldA, bldB,
+                "BuildingDamageFactor".Translate(),
+                "BuildingDamageFactorExplanation".Translate());
+            AddBuildingStat(bldPassA, bldPassB,
+                "BuildingDamageFactorPassable".Translate(),
+                "BuildingDamageFactorPassableExplanation".Translate());
+            AddBuildingStat(bldImpA, bldImpB,
+                "BuildingDamageFactorImpassable".Translate(),
+                "BuildingDamageFactorImpassableExplanation".Translate());
 
-            // 护甲穿透 — 条件 1/2
-            if (!Mathf.Approximately(armorA, armorB))
-            {
-                entriesA.Add(ArmorPenEntry(cat, projA, armorA, req, priA--));
-                entriesB.Add(ArmorPenEntry(cat, projB, armorB, req, priB--));
-            }
+            // 抑止能力
+            AddPair(
+                p => StoppingPowerEntry(cat, spA, req, p),
+                p => StoppingPowerEntry(cat, spB, req, p),
+                sameValue: Mathf.Approximately(spA, spB),
+                commonWhenEqual: true);
+
+            // 护甲穿透
+            AddPair(
+                p => ArmorPenEntry(cat, projA, armorA, req, p),
+                p => ArmorPenEntry(cat, projB, armorB, req, p),
+                sameValue: Mathf.Approximately(armorA, armorB),
+                commonWhenEqual: true);
 
             // Burst 捆绑规则（射速在前、连射次数在后）
-            if (burstA > 1 || burstB > 1)
+            bool hasBurstA = burstA > 1;
+            bool hasBurstB = burstB > 1;
+            bool sameBurst = hasBurstA && hasBurstB
+                && burstA == burstB
+                && (rateA == rateB || Mathf.Approximately(rateA, rateB));
+
+            if (sameBurst)
             {
-                if (burstA > 1)
+                commonEntries.Add(BurstRateEntry(cat, verbA, rateA, req, priCommon--));
+                commonEntries.Add(BurstCountEntry(cat, verbA, burstA, req, priCommon--));
+            }
+            else
+            {
+                if (hasBurstA)
                 {
                     entriesA.Add(BurstRateEntry(cat, verbA, rateA, req, priA--));
                     entriesA.Add(BurstCountEntry(cat, verbA, burstA, req, priA--));
                 }
-                if (burstB > 1)
+                if (hasBurstB)
                 {
                     entriesB.Add(BurstRateEntry(cat, verbB, rateB, req, priB--));
                     entriesB.Add(BurstCountEntry(cat, verbB, burstB, req, priB--));
                 }
             }
 
-            // 射程 — 条件 1/2
-            if (!Mathf.Approximately(rangeA, rangeB))
-            {
-                entriesA.Add(RangeEntry(cat, rangeA, req, priA--));
-                entriesB.Add(RangeEntry(cat, rangeB, req, priB--));
-            }
+            // 射程
+            AddPair(
+                p => RangeEntry(cat, rangeA, req, p),
+                p => RangeEntry(cat, rangeB, req, p),
+                sameValue: Mathf.Approximately(rangeA, rangeB),
+                commonWhenEqual: true);
 
-            // 瞄准时间 — 条件 1/2
-            if (!Mathf.Approximately(warmupA, warmupB))
-            {
-                entriesA.Add(WarmupEntry(cat, warmupA, req, priA--));
-                entriesB.Add(WarmupEntry(cat, warmupB, req, priB--));
-            }
-            // ④ 拼接：模式 A 标题 → A 条目 → 模式 B 标题 → B 条目
-            // [事实] A 标题 5510 > A 条目 5509~ > B 标题 5490 > B 条目 5489~
-            if (entriesA.Count > 0 || entriesB.Count > 0)
+            // 瞄准时间
+            AddPair(
+                p => WarmupEntry(cat, warmupA, req, p),
+                p => WarmupEntry(cat, warmupB, req, p),
+                sameValue: Mathf.Approximately(warmupA, warmupB),
+                commonWhenEqual: true);
+
+            // ④ 拼接
+            bool hasModeEntries = entriesA.Count > 0 || entriesB.Count > 0;
+            if (hasModeEntries)
             {
                 list.Add(new StatDrawEntry(cat,
                     "----- " + compProps.verbInfos[0].defaultLabel + " -----",
@@ -246,8 +295,12 @@ namespace CelesFeature
                     "----------",
                     "", "", 5389));
             }
+
+            // 共同区：5388 起，必然排在分隔线下方
+            list.AddRange(commonEntries);
             return list;
         }
+
         // ── 值计算辅助方法 ──
         private static float ExtraDamageTotal(ProjectileProperties proj)
         {
@@ -260,6 +313,16 @@ namespace CelesFeature
         }
         // ── StatDrawEntry 工厂方法 ──
         // [事实] 所有 description 构建逻辑参照 ThingDef.md 对应行号
+
+        private static string ExtraDamageSignature(ProjectileProperties proj)
+        {
+            var ext = proj?.damageDef?.GetModExtension<Celes_DamageExtension_ExtraDamages>();
+            if (ext?.extraDamages == null || ext.extraDamages.Count == 0)
+                return "";
+
+            return string.Join("|", ext.extraDamages.Select(e =>
+                (e.def?.defName ?? "") + ":" + e.amount + ":" + e.chance + ":" + e.armorPenetration));
+        }
 
         // [事实] ThingDef.md:2129-2133
         private static StatDrawEntry DamageEntry(StatCategoryDef cat, float val,

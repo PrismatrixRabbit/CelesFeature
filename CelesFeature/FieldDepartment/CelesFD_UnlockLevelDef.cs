@@ -21,12 +21,29 @@ namespace CelesFeature
         public CelesFD_SlotConfig internalSlots;   // 内部市场槽位
         public CelesFD_SlotConfig preciousSlots;   // 珍贵固有槽位
         public float marketPreciousChance;     // 珍贵随机概率（每轮 -0.35，挤占对应方向开放槽）
-        public int maxTradeOrder;              // 最大承接订单量（M3.5 用）
+        public int maxTradeOrder;              // 最大承接订单量 + 总锁定上限（两者分别计算）
         public int weaponQuotaPerQuadrum = 4; // 每象武备数量上限（W-3 N3——零级 4 / 一级 8；XML 可调）
         public bool sendLevelUpMessage = false;     // 首次到达该级是否发升级信（等级化适配 2026-09-27；默认 true=漏配安全方向：发送+回退通用文案）
         public string levelUpMessageTitle;         // 升级信标题（空 → 回退 CelesFD_Keyed_LevelUpTitle）
         public string levelUpMessageDesc;          // 升级信内容（空 → 回退 CelesFD_Keyed_LevelUpDesc）
         public bool allowUrgentOrders = true;      // 允许突发订单（2026-10-24 裁决：默认 true=漏配安全方向；L0/L1 XML 显式 false）
+
+        // Def 规范：maxTradeOrder 同时是接取上限和锁定上限；
+        // 锁定/接取都可能占到每个类别方向的槽位，因此总上限不应超过六项 slot 总和。
+        public override IEnumerable<string> ConfigErrors()
+        {
+            foreach (string e in base.ConfigErrors()) yield return e;
+            if (maxTradeOrder < 0)
+                yield return $"maxTradeOrder = {maxTradeOrder} 不能为负数";
+
+            int totalSlots = SlotTotal(openSlots) + SlotTotal(internalSlots) + SlotTotal(preciousSlots);
+            if (maxTradeOrder > totalSlots)
+                yield return $"maxTradeOrder = {maxTradeOrder} 超过 slot 总上限 {totalSlots} " +
+                             $"(open/internal/precious 的 buy+sell 总和)";
+        }
+
+        private static int SlotTotal(CelesFD_SlotConfig s)
+            => s == null ? 0 : s.buy + s.sell;
     }
 
     // 开放等级顺序配置（Phase 2 遍历判定用，isBase 项兜底——2026-09-27 接线）

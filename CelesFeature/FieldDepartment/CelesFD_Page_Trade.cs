@@ -32,6 +32,7 @@ namespace CelesFeature
         private Vector2 cartScrollPos;
         private Vector2 checkoutScrollPos;   // ② 重构：结算区文本滚动
         private Vector2 infoScrollPos;       // ？帮助长文滚动（协议化 Info×3）
+        private Vector2 detailScrollPos;     // R-06：选中订单详情滚动
 
         // 协议（§6.5）
         private bool agreeToTerms = true;               // 用户协议（默认勾选；不勾禁用下单）
@@ -104,15 +105,19 @@ namespace CelesFeature
             float acceptedHeight = 0f;
             if (accepted.Count > 0)
             {
-                // 双列公式 + 上限两行（用户裁决：第二卡不触发换行；第三卡起才两行；超限滚动）
-                acceptedHeight = Mathf.Min(216f, 44f + Mathf.Ceil(accepted.Count / 2f) * 86f);
+                // R-05：用实际卡高（而非硬编码 86）计算已接取区，上限两行。
+                CelesFD_UIConfig.CalcCardGrid(new Rect(rect.x, curY, rect.width, 0f),
+                    accepted.Count, out _, out float acceptedCardH, out _);
+                acceptedHeight = Mathf.Min(216f,
+                    44f + Mathf.Ceil(accepted.Count / 2f) * (acceptedCardH + CardGap));
                 DrawAcceptedArea(new Rect(rect.x, curY, rect.width, acceptedHeight), accepted);
                 curY += acceptedHeight + CardGap;
             }
 
-            // 订单区（双列卡片滚动）——剩余高度
-            float ordersHeight = rect.yMax - curY - TopBarHeight - CardGap;   // 底部预留刷新按钮
-            DrawOrderList(new Rect(rect.x, curY, rect.width, ordersHeight));
+            // 订单区（双列卡片滚动）——剩余高度；R-05：不产生负高度。
+            float ordersHeight = Mathf.Max(0f, rect.yMax - curY - TopBarHeight - CardGap);   // 底部预留刷新按钮
+            if (ordersHeight > 0f)
+                DrawOrderList(new Rect(rect.x, curY, rect.width, ordersHeight));
 
             // 刷新按钮（左下角，A6-1）
             DrawRefreshButton(new Rect(rect.x, rect.yMax - TopBarHeight, rect.width, TopBarHeight - CardGap));
@@ -120,12 +125,15 @@ namespace CelesFeature
 
         private void DrawTopBar(Rect rect)
         {
-            Rect searchRect = new Rect(rect.x, rect.y, 100f, rect.height);
+            // R-05：搜索宽度 + 7 个 toggle 按可用宽度自适应；1024 下仍是一行。
+            float searchW = Mathf.Clamp(rect.width * 0.25f, 80f, 100f);
+            Rect searchRect = new Rect(rect.x, rect.y, searchW, rect.height);
             searchWidget.OnGUI(searchRect);
 
             // 7 筛选 toggle（靠右）
-            float btnSize = Mathf.Min(26f, rect.height - 6f);
             float gap = 2f;
+            float available = Mathf.Max(1f, rect.width - searchW - 8f);
+            float btnSize = Mathf.Clamp((available - 6 * gap) / 7f, 20f, Mathf.Min(26f, rect.height - 6f));
             float totalW = 7 * btnSize + 6 * gap;
             float x = rect.xMax - totalW;
             float y = rect.y + (rect.height - btnSize) / 2f;
@@ -186,7 +194,12 @@ namespace CelesFeature
                 abandonBtnRect: ref abandonConfirmRect,
                 onAbandon: OnAbandonClicked);
             // 卡片点击选中（同 DrawOrderCard——已接取订单也可查看 description）
-            if (Widgets.ButtonInvisible(rect)) { selectedOrder = o; infoActive = false; }
+            if (Widgets.ButtonInvisible(rect))
+            {
+                selectedOrder = o;
+                infoActive = false;
+                detailScrollPos = Vector2.zero;
+            }
         }
 
         private void OnAbandonClicked(CelesFD_Order o)
@@ -211,6 +224,17 @@ namespace CelesFeature
                 ? gc.MarketOrders.Where(o => o.state == CelesFD_OrderState.Available && MatchesFilter(o)
                     && !gc.ShoppingCart.Contains(o)).ToList()   // ②：购买后卡片移出（购物车中的订单不再显示于市场区）
                 : new List<CelesFD_Order>();
+
+            // R-12：显示层排序，不改 MarketOrders 持久顺序。
+            // 顺序：锁定 → 突发 → 价值降序 → 稳定 tie-breaker。
+            visible = visible
+                .OrderByDescending(o => o.IsLocked)
+                .ThenByDescending(o => o.TemplateDef != null
+                    && o.TemplateDef.category == CelesFD_MarketCategory.Urgent)
+                .ThenByDescending(o => o.orderValue)
+                .ThenBy(o => o.templateDefName)
+                .ThenBy(o => o.thingDefName)
+                .ToList();
 
             if (visible.Count == 0)
             {
@@ -244,7 +268,12 @@ namespace CelesFeature
                 onBuy: TryAddToCart,
                 onToggleLock: OnToggleLockClicked);
             // 卡片点击选中（M5b 接线遗漏修复 2026-08-15）：ButtonInvisible 在按钮绘制之后——IMGUI 先绘先消费，不吞按钮点击
-            if (Widgets.ButtonInvisible(rect)) { selectedOrder = o; infoActive = false; }
+            if (Widgets.ButtonInvisible(rect))
+            {
+                selectedOrder = o;
+                infoActive = false;
+                detailScrollPos = Vector2.zero;
+            }
         }
 
         private void OnAcceptClicked(CelesFD_Order o)
@@ -274,7 +303,7 @@ namespace CelesFeature
         {
             CelesFD_GameComponent gc = CelesFD_GameComponent.Instance;
             if (gc != null && !gc.TryToggleLock(o))
-                Messages.Message("CelesFD_Keyed_LockFull".Translate(), MessageTypeDefOf.RejectInput);
+                Messages.Message("CelesFD_Keyed_LockFull".Translate(gc.GetMaxTradeOrder()), MessageTypeDefOf.RejectInput);
         }
 
         // ═══ 过滤谓词（§6.2 互斥：搜索有内容 → 筛选失效） ═══
@@ -350,17 +379,25 @@ namespace CelesFeature
             CelesFD_GameComponent gc = CelesFD_GameComponent.Instance;
             if (gc == null) return;
             if (cart == null) cart = gc.ShoppingCart;
+            if (cart == null) cart = new List<CelesFD_Order>();
+            List<CelesFD_Order> validCart = new List<CelesFD_Order>();
+            foreach (CelesFD_Order o in cart)
+                if (CelesFD_GameComponent.IsCartOrderValid(o)) validCart.Add(o);
 
             Widgets.DrawMenuSection(rect);
             Rect inner = rect.ContractedBy(4f);
             Widgets.Label(new Rect(inner.x, inner.y, inner.width - 34f, 24f), "CelesFD_Keyed_Cart".Translate());
-            if (CelesFD_UIConfig.DrawHelpButton(inner.xMax - 24f, inner.y, 24f)) infoActive = !infoActive;
+            if (CelesFD_UIConfig.DrawHelpButton(inner.xMax - 24f, inner.y, 24f))
+            {
+                infoActive = !infoActive;
+                infoScrollPos = Vector2.zero;
+            }
 
-            // 总重量（§6.4：运费 W 输入 + 超重警示）
+            // 总重量（§6.4：运费 W 输入 + 超重警示）——只统计有效项；失效项单独画卡，不参与总价。
             // 修复（2026-08-15）：原 Widgets.Label 默认 Small + 固定 20f/18f rect——Small 行高实测 ≈20，18f 必然溢出
             //   改为 DrawScaledLabel + 实测行高（massH），listTop 同步用实测值
-            float mass = CelesFD_ShippingUtility.CalcTotalMass(cart);
-            float silverV = CelesFD_ShippingUtility.CalcTotalValue(cart);   // 运费公式 V 输入（§5.4）——用户要求显示（2026-08-15）
+            float mass = CelesFD_ShippingUtility.CalcTotalMass(validCart);
+            float silverV = CelesFD_ShippingUtility.CalcTotalValue(validCart);   // 运费公式 V 输入（§5.4）——用户要求显示（2026-08-15）
             bool overweight = mass > MaxCartMass;
             float massH = CelesFD_UIConfig.ScaledLineHeight(CelesFD_UIConfig.FontMain);
             Color c = overweight ? Color.red : Color.white;
@@ -384,11 +421,23 @@ namespace CelesFeature
                 int col = i % 2;
                 int row = i / 2;
                 Rect card = new Rect(col * (cardW + CardGap), row * (cardH + CardGap), cardW, cardH);
-                CelesFD_OrderCard.DrawCart(card, cart[i], o =>
+                CelesFD_Order current = cart[i];
+                if (CelesFD_GameComponent.IsCartOrderValid(current))
                 {
-                    gc.ShoppingCart.Remove(o);
-                    removed = true;   // break 语义：BeginScrollView 内不 return，保证 EndScrollView 配对
-                });
+                    CelesFD_OrderCard.DrawCart(card, current, o =>
+                    {
+                        gc.ShoppingCart.Remove(o);
+                        removed = true;   // break 语义：BeginScrollView 内不 return，保证 EndScrollView 配对
+                    });
+                }
+                else
+                {
+                    CelesFD_OrderCard.DrawInvalidCart(card, current, o =>
+                    {
+                        gc.ShoppingCart.Remove(o);
+                        removed = true;
+                    });
+                }
             }
             Widgets.EndScrollView();
         }
@@ -397,7 +446,8 @@ namespace CelesFeature
         {
             CelesFD_GameComponent gc = CelesFD_GameComponent.Instance;
             if (gc == null) return;
-            List<CelesFD_Order> cart = gc.ShoppingCart;
+            // 与服务端结算共用有效集合：失效项不参与 UI 总价，避免显示金额与扣款不一致。
+            List<CelesFD_Order> cart = gc.GetValidCartOrders();
 
             Widgets.DrawMenuSection(rect);
             Rect inner = rect.ContractedBy(4f);
@@ -651,7 +701,7 @@ namespace CelesFeature
             // ？帮助（R-1 UI 改造）：交易页机制介绍
             if (infoActive)
             {
-                CelesFD_UIConfig.DrawInfoText(rect.ContractedBy(10f), "CelesFD_Keyed_InfoTrade".Translate(), ref infoScrollPos);
+                CelesFD_UIConfig.DrawDetailPanel(rect, null, "CelesFD_Keyed_InfoTrade".Translate(), ref infoScrollPos);
                 return;
             }
             if (selectedOrder == null) return;
@@ -660,11 +710,7 @@ namespace CelesFeature
             if (gc != null && !gc.MarketOrders.Contains(selectedOrder)) { selectedOrder = null; return; }
             string desc = selectedOrder.ResolveDescription();
             if (desc.NullOrEmpty()) return;
-            Rect inner = rect.ContractedBy(10f);
-            bool prevWrap = Text.WordWrap;
-            Text.WordWrap = true;
-            GUI.Label(inner, desc, Text.CurFontStyle);
-            Text.WordWrap = prevWrap;
+            CelesFD_UIConfig.DrawDetailPanel(rect, selectedOrder.ResolveLabel(), desc, ref detailScrollPos);
         }
 
         // ═══ 工具 ═══

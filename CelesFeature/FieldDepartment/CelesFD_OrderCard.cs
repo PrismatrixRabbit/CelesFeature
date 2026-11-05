@@ -74,6 +74,26 @@ namespace CelesFeature
                 "CelesFD_Keyed_RemoveFromCart", onRemove, null, ref dummy);
         }
 
+        // 失效购物车项：不消失、不参与总价；提供移除按钮，避免空白格无法清理。
+        public static void DrawInvalidCart(Rect rect, CelesFD_Order order, CardAction onRemove)
+        {
+            Widgets.DrawBoxSolid(rect, new Color(0.13f, 0.13f, 0.13f, 0.6f));
+            Widgets.DrawBoxSolid(new Rect(rect.x, rect.yMax - CelesFD_UIConfig.CardStripH, rect.width,
+                CelesFD_UIConfig.CardStripH), new Color(0.6f, 0.6f, 0.6f));
+
+            Text.Font = GameFont.Small;
+            GUI.color = new Color(0.8f, 0.55f, 0.55f);
+            Widgets.Label(new Rect(rect.x + 8f, rect.y + 8f, rect.width - 16f, rect.height - 48f),
+                "CelesFD_Keyed_InvalidCartItem".Translate());
+            GUI.color = Color.white;
+
+            Rect btnRect = new Rect(rect.xMax - 82f, rect.yMax - 36f, 74f, 30f);
+            GUI.color = new Color(0.9f, 0.35f, 0.3f);
+            if (Widgets.ButtonText(btnRect, "CelesFD_Keyed_RemoveFromCart".Translate()))
+                onRemove?.Invoke(order);
+            GUI.color = Color.white;
+        }
+
         private static void DrawInternal(Rect rect, CelesFD_Order order, bool showLock, string midText,
             string actionKey, CardAction onAction, CardAction onToggleLock, ref Rect actionBtnRect)
         {
@@ -116,6 +136,7 @@ namespace CelesFeature
             float line1W = showLock ? mid.width : mid.width + right.width;   // 无锁钮扩展到右缘（按钮 y 42 起，line1 区域不重叠）
             DrawScrollingText(new Rect(mid.x, curY, line1W, mainH), line1, MainSize);
             curY += mainH + 2f;
+
             // 用户裁决（纠正）：收购="报酬：" / 贩售="报价："；仅第一行带前缀，密钥行裸显示（自适应）
             //   双币种 → "报酬/报价：X 信用额" + "X 密钥"；仅信用额 → 带前缀单行；仅密钥 → 带前缀单行（密钥为第一行时）
             float credit = order.CalcPriceCredit();
@@ -125,7 +146,7 @@ namespace CelesFeature
             if (credit > 0f)
             {
                 string creditText = "CelesFD_Keyed_CreditAmount".Translate(credit.ToString("0.##"));
-                DrawScaledLabel(new Rect(mid.x, curY, mid.width, subH),
+                DrawScrollingText(new Rect(mid.x, curY, mid.width, subH),
                     firstLine ? prefixKey.Translate(creditText) : creditText, SubSize);
                 curY += subH + 2f;
                 firstLine = false;
@@ -133,7 +154,7 @@ namespace CelesFeature
             if (key > 0f)
             {
                 string keyText = "CelesFD_Keyed_KeyAmount".Translate(key.ToString("0.##"));
-                DrawScaledLabel(new Rect(mid.x, curY, mid.width, subH),
+                DrawScrollingText(new Rect(mid.x, curY, mid.width, subH),
                     firstLine ? prefixKey.Translate(keyText) : keyText, SubSize);
             }
 
@@ -149,16 +170,23 @@ namespace CelesFeature
                 GUI.color = Color.white;
                 if (Widgets.ButtonInvisible(lockRect)) onToggleLock(order);
             }
-            // 履约倒计时（M6-1：仅已接取卡 state=Accepted；剩余不足一日红色警示）——右区按钮上方（无锁钮区）
+            // R-11：右列加宽到 84；截止时间留在按钮上方，但必须截断 + tooltip。
+            // （中区已有数量 + 两行价格，再塞截止时间会与底部品名垂直重叠。）
             if (order.state == CelesFD_OrderState.Accepted && order.deadlineTick >= 0)
             {
                 int remain = (int)(order.deadlineTick - Find.TickManager.TicksGame);
                 bool urgent = remain < GenDate.TicksPerDay;
+                string deadline = "CelesFD_Keyed_OrderDeadline".Translate(
+                    Mathf.Max(0, remain).ToStringTicksToPeriod()).ToString();
+                string shownDeadline = TruncateText(deadline, right.width - 6f, SubSize);
                 GUI.color = urgent ? Color.red : new Color(0.85f, 0.85f, 0.85f);
                 DrawScaledLabel(new Rect(right.x + 2f, right.yMax - 32f - subH - 4f, right.width - 6f, subH),
-                    "CelesFD_Keyed_OrderDeadline".Translate(Mathf.Max(0, remain).ToStringTicksToPeriod()), SubSize);
+                    shownDeadline, SubSize);
                 GUI.color = Color.white;
+                if (shownDeadline != deadline)
+                    TooltipHandler.TipRegion(new Rect(right.x + 2f, right.yMax - 32f - subH - 4f, right.width - 6f, subH), deadline);
             }
+
             Rect btnRect = new Rect(right.x + 2f, right.yMax - 32f, right.width - 6f, 30f);
             actionBtnRect = btnRect;
             // 视觉区分（2026-08-15 用户裁决）：贩售市场卡=购买按钮绿色强调；已接取=放弃/购物车=移除（破坏性操作）红色警示；
@@ -206,7 +234,12 @@ namespace CelesFeature
                 DrawScaledLabel(new Rect(mid.x, curY, mid.width, subH),
                     "CelesFD_Keyed_KeyAmount".Translate(e.keyReward.ToString()), SubSize);
             // 右区：右上 = 完成时间（年.象.日）；右下 = 状态文字
-            DrawScaledLabel(new Rect(right.x + 2f, right.y + 4f, right.width - 4f, subH), ArchiveDateText(e), SubSize);
+            // R-11：日期窄列截断 + tooltip，避免 4 位年份/长象名裁切。
+            string fullDate = ArchiveDateText(e);
+            string shownDate = TruncateText(fullDate, right.width - 4f, SubSize);
+            DrawScaledLabel(new Rect(right.x + 2f, right.y + 4f, right.width - 4f, subH), shownDate, SubSize);
+            if (shownDate != fullDate)
+                TooltipHandler.TipRegion(new Rect(right.x + 2f, right.y + 4f, right.width - 4f, subH), fullDate);
             GUI.color = e.succeeded ? new Color(0.4f, 0.9f, 0.5f) : new Color(0.95f, 0.35f, 0.3f);
             DrawScaledLabel(new Rect(right.x + 2f, right.yMax - subH - 4f, right.width - 4f, subH),
                 (e.succeeded ? "CelesFD_Keyed_ArchiveDoneLabel" : "CelesFD_Keyed_ArchiveFailedLabel").Translate(), SubSize);

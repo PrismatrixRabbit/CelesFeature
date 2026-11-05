@@ -8,7 +8,7 @@ namespace CelesFeature
 {
     public class CelesFD_Page_Welcome : CelesFD_IPage, CelesFD_ISubPage
     {
-        private const float StartupDuration = 9f;
+        private const float StartupDuration = 9f;   // 最短展示时间；实际以完整日志打完为准
         private const int ProgressBarCells = 18;
         private const float CharInterval = 0.01f;
         private const float ReplyCharInterval = 0.03f;   // 系统输出逐字间隔（启动日志保持 0.01）
@@ -24,6 +24,8 @@ namespace CelesFeature
         private float replyCharAccum;
         private float lastReplyTick;
         private float replyStartTime;
+        private CelesFD_DialogueEntry typingEntry;   // 当前正在逐字显示的历史条目（进入节点时已写入完整文本）
+        private bool rootMissing;                    // 没有根树/当前节点为空：显示空态，不解引用 CurrentNode
         private static readonly Color RewardColor = new Color(1f, 0.84f, 0f, 1f);   // Reward 选项金色
         
         private static readonly Color StartupColor = new Color(0f, 0.667f, 0f, 1f); // #00AA00
@@ -107,6 +109,8 @@ CHANNEL OPEN. READY FOR UPLINK.";        // 原文不变
         private Texture2D portraitTex;
         private string bootLogFull;
         private Vector2 dialogueScrollPos;
+        private Vector2 optionScrollPos;
+        private Vector2 newsScrollPos;
         private Vector2 bootTextScrollPos;
         private bool bootTextPinnedToBottom = true;
         private bool dialoguePinnedToBottom = true;
@@ -179,13 +183,8 @@ CHANNEL OPEN. READY FOR UPLINK.";        // 原文不变
             string news = gc.CurrentNewsText;
             if (news.NullOrEmpty()) return;
 
-            Rect inner = rect.ContractedBy(10f);
-            Widgets.Label(new Rect(inner.x, inner.y, inner.width, 24f), "CelesFD_Keyed_QuarterlyNews".Translate());
-            Rect textRect = new Rect(inner.x, inner.y + 26f, inner.width, inner.height - 26f);
-            bool prevWrap = Text.WordWrap;
-            Text.WordWrap = true;
-            GUI.Label(textRect, news, Text.CurFontStyle);   // 多行渲染（仿 DrawDialogueArea）
-            Text.WordWrap = prevWrap;
+            // R-06：要闻也走统一详情面板（标题 + 实测高度 + 滚动）。
+            CelesFD_UIConfig.DrawDetailPanel(rect, "CelesFD_Keyed_QuarterlyNews".Translate(), news, ref newsScrollPos);
         }
 
         // 启动收尾（自然完成 / 切页打断两处触发共用此流程）：进入根树对话 + 启动跑马灯。
@@ -199,8 +198,22 @@ CHANNEL OPEN. READY FOR UPLINK.";        // 原文不变
             if (!interrupted && gc.DialogueHistory.Count == 0)
                 gc.AddDialogue(false, "CelesFD_Keyed_Greeting_Placeholder".Translate());
             gc.RefreshDialogueVars();   // 开局任务链：根树 conditions 依赖变量刷新（等级/关系/过期）
-            gc.DialogueEngine.StartRootTree();
-            StartTypingNodeText(gc.DialogueEngine);
+
+            CelesFD_DialogueEngine engine = gc.DialogueEngine;
+            rootMissing = false;
+            bool resumed = engine.CurrentNode != null && engine.CurrentNode.resumeOnOpen;
+            if (resumed)
+            {
+                // 特殊节点恢复：只重建动态选项/字符串变量，不重跑一次性 entryComps。
+                engine.RefreshDynamicOptionsForRestore();
+            }
+            else if (!engine.StartRootTree(preserveCurrentIfSameNode: true))
+            {
+                rootMissing = true;
+                return;
+            }
+
+            StartTypingNodeText(engine, suppressIfAlreadyShown: true);
             StartTicker(Time.realtimeSinceStartup);
         }
 
@@ -215,9 +228,11 @@ CHANNEL OPEN. READY FOR UPLINK.";        // 原文不变
             float dialogueHeight = restRect.height * DialogueFraction;
             Rect dialogueRect = restRect.BottomPartPixels(dialogueHeight);
             Rect topRect = restRect; topRect.yMax -= dialogueHeight;
-            Rect portraitRect = new Rect(topRect.x, topRect.y, topRect.height, topRect.height);   // 立绘正方形（宽=高）
+            // R-05：立绘不再无条件占满 topRect 高度；窄屏给正文至少留 60% 宽。
+            float portraitSize = Mathf.Min(topRect.height, topRect.width * 0.4f);
+            Rect portraitRect = new Rect(topRect.x, topRect.y, portraitSize, portraitSize);
             Rect textRect = topRect;
-            textRect.xMin = portraitRect.xMax;   // 对话区从立绘右缘开始，增宽
+            textRect.xMin = portraitRect.xMax;   // 对话区从立绘右缘开始
 
             Widgets.DrawMenuSection(dialogueRect);
 
@@ -226,8 +241,8 @@ CHANNEL OPEN. READY FOR UPLINK.";        // 原文不变
                 float elapsed = now - startupStartTime;
                 DrawPortraitStartup(portraitRect, elapsed);
                 DrawBootText(textRect, elapsed);
-                if (elapsed >= StartupDuration)
-                    FinishStartup(false);   // 自然完成：插入占位消息后进入对话
+                if (elapsed >= BootRevealDuration)
+                    FinishStartup(false);   // 自然完成：完整日志打完后再进入对话
             }
             else
             {
@@ -242,7 +257,7 @@ CHANNEL OPEN. READY FOR UPLINK.";        // 原文不变
         
         private void UpdateDialogue(float now, Rect inRect)
         {
-            if (dialogueState != DialogueState.ReplyTyping) return;
+            if (dialogueState != DialogueState.ReplyTyping || replyText == null) return;
 
             float prepElapsed = now - replyStartTime;
             bool prepDone = prepElapsed >= PrepDuration;
@@ -272,9 +287,9 @@ CHANNEL OPEN. READY FOR UPLINK.";        // 原文不变
 
             if (replyShownChars >= replyText.Length)
             {
-                CelesFD_GameComponent gc = CelesFD_GameComponent.Instance;
-                if (gc != null) gc.AddDialogue(false, replyText);
+                // 完整文本已在 StartTypingNodeText 进入节点时写入历史；这里只结束逐字状态。
                 replyText = null;
+                typingEntry = null;
                 dialogueState = DialogueState.AwaitingChoice;
             }
         }
@@ -282,42 +297,54 @@ CHANNEL OPEN. READY FOR UPLINK.";        // 原文不变
         private void DrawDialogueArea(Rect rect, float now)
         {
             // 背景框由 Draw() 统一绘制（启动/完成阶段一致），此处不再重复画框
-            if (dialogueState != DialogueState.AwaitingChoice) return;
+            if (rootMissing || dialogueState != DialogueState.AwaitingChoice) return;
 
             CelesFD_DialogueEngine engine = CelesFD_GameComponent.Instance?.DialogueEngine;
             if (engine?.CurrentNode == null) return;
 
             var opts = engine.GetVisibleOptions();
-            float curY = rect.y + 10f;
+            float contentW = Mathf.Max(1f, rect.width - 20f);
+            bool showBack = engine.CurrentTree == null || !engine.CurrentTree.isRoot;
+
+            float contentH = 10f;
             bool prevWrap = Text.WordWrap;
             Text.WordWrap = true;
             foreach (var o in opts)
+                contentH += Text.CalcHeight(o.Label, contentW) + 4f;
+            if (showBack) contentH += 38f;
+
+            // R-05：选项区独立滚动；点击后不能直接 return/break 跳过 EndScrollView。
+            Widgets.BeginScrollView(rect, ref optionScrollPos, new Rect(0f, 0f, rect.width - 16f, contentH));
+            float curY = 10f;
+            bool picked = false;
+            foreach (var o in opts)
             {
-                float h = Text.CalcHeight(o.Label, rect.width - 20f);
-                Rect optRect = new Rect(rect.x + 10f, curY, rect.width - 20f, h);
+                float h = Text.CalcHeight(o.Label, contentW);
+                Rect optRect = new Rect(10f, curY, contentW, h);
                 Color baseC = o.IsReward ? RewardColor : Widgets.NormalOptionColor;
                 Color c = Mouse.IsOver(optRect) ? Color.yellow : baseC;   // 悬停变黄
                 GUI.color = c;
                 GUI.Label(optRect, o.Label, Text.CurFontStyle);   // 多行渲染（换行）
                 GUI.color = Color.white;
-                if (Widgets.ButtonInvisible(optRect))
+                if (!picked && Widgets.ButtonInvisible(optRect))
                 {
                     OnOptionPicked(engine, o);
-                    break;
+                    picked = true;
                 }
                 curY += h + 4f;
             }
-            Text.WordWrap = prevWrap;   // 恢复原值，避免帧末 WordWrap=false 报错
 
-            if (engine.CurrentTree == null || !engine.CurrentTree.isRoot)   // 非 root 树才显示返回
+            if (!picked && showBack)   // 非 root 树才显示返回
             {
-                Rect backRect = new Rect(rect.x + 10f, curY + 4f, rect.width - 20f, 30f);
+                Rect backRect = new Rect(10f, curY + 4f, contentW, 30f);
                 Color backC = Mouse.IsOver(backRect) ? Color.yellow : Widgets.NormalOptionColor;
                 GUI.color = backC;
                 GUI.Label(backRect, "CelesFD_Keyed_ReturnToRoot".Translate(), Text.CurFontStyle);
                 GUI.color = Color.white;
                 if (Widgets.ButtonInvisible(backRect)) OnReturnToRoot();
             }
+            Widgets.EndScrollView();
+            Text.WordWrap = prevWrap;   // 恢复原值，避免帧末 WordWrap=false 报错
         }
 
         private void OnOptionPicked(CelesFD_DialogueEngine engine, CelesFD_ResolvedOption o)
@@ -331,7 +358,7 @@ CHANNEL OPEN. READY FOR UPLINK.";        // 原文不变
                 else
                 {
                     engine.GotoNode(o.FailNode);
-                    StartTypingNodeText(engine);
+                    StartTypingNodeText(engine, suppressIfAlreadyShown: false);
                 }
                 return;
             }
@@ -340,7 +367,7 @@ CHANNEL OPEN. READY FOR UPLINK.";        // 原文不变
                 engine.EnterTree(o.EnterTree);   // 跨树进入：恢复进度或从 startNode 开始
             else
                 engine.GotoNode(o.Next);
-            StartTypingNodeText(engine);
+            StartTypingNodeText(engine, suppressIfAlreadyShown: false);
         }
 
         private void OnReturnToRoot()
@@ -350,36 +377,116 @@ CHANNEL OPEN. READY FOR UPLINK.";        // 原文不变
             CelesFD_DialogueEngine engine = gc.DialogueEngine;
             if (engine.CurrentTree != null && !engine.CurrentTree.isRoot && engine.CurrentNode != null)
                 engine.SavedGameNode = engine.CurrentNode.defName;   // 保存 game 进度
-            gc.AddDialogue(true, "CelesFD_Keyed_Return_Record".Translate());
             gc.RefreshDialogueVars();         // 开局任务链：回根树前刷新（同打开时——根树 conditions 依赖）
-            engine.StartRootTree();           // 进入 root 树（已 GotoNode startNode）
-            StartTypingNodeText(engine);      // 逐字根树 startNode 文本
+            if (!engine.StartRootTree())       // 进入 root 树（已 GotoNode startNode）
+            {
+                rootMissing = true;
+                return;
+            }
+            gc.AddDialogue(true, "CelesFD_Keyed_Return_Record".Translate());
+            StartTypingNodeText(engine, suppressIfAlreadyShown: false);   // 玩家主动返回：正常逐字
         }
 
-        private void StartTypingNodeText(CelesFD_DialogueEngine engine)
+        private void StartTypingNodeText(CelesFD_DialogueEngine engine, bool suppressIfAlreadyShown)
         {
-            replyText = engine.ResolveNodeText(engine.CurrentNode.nodeText);   // {varName} 插值
+            CelesFD_DialogueNodeDef node = engine.CurrentNode;
+            if (node == null)
+            {
+                rootMissing = true;
+                replyText = null;
+                typingEntry = null;
+                dialogueState = DialogueState.AwaitingChoice;
+                return;
+            }
+
+            string text = engine.ResolveNodeText(node.nodeText);   // {varName} 插值
+            CelesFD_GameComponent gc = CelesFD_GameComponent.Instance;
+            if (gc == null)
+            {
+                replyText = null;
+                typingEntry = null;
+                dialogueState = DialogueState.AwaitingChoice;
+                return;
+            }
+
+            // 只在开窗/读档/恢复路径去重；玩家主动选项/failNode/返回主页传 false，正常循环仍逐字。
+            if (suppressIfAlreadyShown && gc.HasPresentedNodeText(node.defName, text))
+            {
+                rootMissing = false;
+                replyText = null;
+                typingEntry = null;
+                dialogueState = DialogueState.AwaitingChoice;
+                optionScrollPos = Vector2.zero;
+                return;
+            }
+
+            if (text.NullOrEmpty())
+            {
+                rootMissing = false;
+                replyText = null;
+                typingEntry = null;
+                dialogueState = DialogueState.AwaitingChoice;
+                return;
+            }
+
+            // 进入节点即写入完整历史；逐字动画只控制这最后一条的显示长度。
+            gc.AddDialogue(false, text, node.defName);
+            typingEntry = gc.DialogueHistory.Count > 0
+                ? gc.DialogueHistory[gc.DialogueHistory.Count - 1]
+                : null;
+            replyText = text;
             replyShownChars = 0;
             replyCharAccum = 0f;
             replyStartTime = Time.realtimeSinceStartup;
             lastReplyTick = Time.realtimeSinceStartup;
+            rootMissing = false;
+            optionScrollPos = Vector2.zero;
             dialogueState = DialogueState.ReplyTyping;
         }
+
+        // 启动日志完整打完所需时间；9s 只是最短展示时间。
+        // 用户裁决：日志打完后再额外停留 0.2s，不取 0.5s。
+        private float BootRevealDuration =>
+            bootLogFull == null ? StartupDuration
+            : Mathf.Max(StartupDuration, bootLogFull.Length * CharInterval + 0.2f);
 
         private void DrawPortraitStartup(Rect rect, float elapsed)
         {
             Widgets.DrawMenuSection(rect);
             Rect inner = rect.ContractedBy(10f);
+            Text.Font = GameFont.Small;
+            float barH = Text.LineHeightOf(GameFont.Small);   // 原版实测行高缓存（修复 2026-08-15：固定 20f 与行高贴线）
             Rect asciiRect = inner;
-            asciiRect.yMax -= 26f;
+            asciiRect.yMax -= barH + 6f;
+
+            // R-14 修复：不能在整个 GUI 里改用绝对 GUI.matrix（会把 ASCII 画到屏幕原点/框外）。
+            // 改为在 BeginGroup 内按字号适配，坐标仍相对立绘框。
+            GUIStyle baseStyle = GetScaledDownStyle(1f);
+            baseStyle.wordWrap = false;
+            float baseW = baseStyle.CalcSize(new GUIContent(PortraitAscii)).x;
+            float baseH = baseStyle.CalcHeight(new GUIContent(PortraitAscii), 9999f);
+            float fit = Mathf.Min(1f, Mathf.Min(
+                asciiRect.width / Mathf.Max(1f, baseW),
+                asciiRect.height / Mathf.Max(1f, baseH)));
+            int fontSize = Mathf.Clamp(Mathf.FloorToInt(13f * fit), 4, 13);
+            GUIStyle style = CelesFD_UIConfig.GetScaledStyle(fontSize);
+            while (fontSize > 4
+                && (style.CalcSize(new GUIContent(PortraitAscii)).x > asciiRect.width
+                    || style.CalcHeight(new GUIContent(PortraitAscii), 9999f) > asciiRect.height))
+            {
+                fontSize--;
+                style = CelesFD_UIConfig.GetScaledStyle(fontSize);
+            }
+
             GUI.color = StartupColor;
-            GUI.Label(asciiRect, PortraitAscii, GetScaledDownStyle(0.5f)); //Ascii字号
-            int filled = Mathf.Clamp(Mathf.CeilToInt(elapsed / StartupDuration * ProgressBarCells), 0, ProgressBarCells);
+            GUI.BeginGroup(asciiRect);
+            GUI.Label(new Rect(0f, 0f, asciiRect.width, asciiRect.height), PortraitAscii, style);
+            GUI.EndGroup();
+
+            int filled = Mathf.Clamp(Mathf.CeilToInt(elapsed / BootRevealDuration * ProgressBarCells), 0, ProgressBarCells);
             string bar = "";
             for (int i = 0; i < ProgressBarCells; i++)
                 bar += (i < filled) ? "█" : "░";
-            Text.Font = GameFont.Small;
-            float barH = Text.LineHeightOf(GameFont.Small);   // 原版实测行高缓存（修复 2026-08-15：固定 20f 与行高贴线）
             Widgets.Label(new Rect(inner.x, inner.yMax - barH, inner.width, barH), bar);
             GUI.color = Color.white;
         }
@@ -430,18 +537,18 @@ CHANNEL OPEN. READY FOR UPLINK.";        // 原文不变
 
             Text.Font = GameFont.Small;
 
+            bool typingPrep = typingEntry != null
+                && dialogueState == DialogueState.ReplyTyping
+                && now - replyStartTime < PrepDuration;
+            string typingDisplay = null;
+            if (typingEntry != null && dialogueState == DialogueState.ReplyTyping && !typingPrep)
+                typingDisplay = replyText != null ? replyText.Substring(0, replyShownChars) : "";
+
             string bottomLine = null;
-            if (dialogueState == DialogueState.ReplyTyping && replyText != null)
+            if (typingPrep)
             {
-                if (now - replyStartTime < PrepDuration)
-                {
-                    bool cursor = ((int)(now * 2f)) % 2 == 0;
-                    bottomLine = cursor ? "_" : " ";       // 预备段：裸 _ 闪烁
-                }
-                else
-                {
-                    bottomLine = replyText.Substring(0, replyShownChars);
-                }
+                bool cursor = ((int)(now * 2f)) % 2 == 0;
+                bottomLine = cursor ? "_" : " ";       // 预备段：裸 _ 闪烁
             }
             else if (dialogueState == DialogueState.AwaitingChoice)
             {
@@ -452,9 +559,14 @@ CHANNEL OPEN. READY FOR UPLINK.";        // 原文不变
             Rect scrollRect = rect.ContractedBy(4f);
             float textWidth = scrollRect.width - 24f;
 
+            // 进入节点时完整文本已写入历史；当前打字条目只画显示前缀，避免“历史全文 + 逐字”重复。
             float contentHeight = 0f;
             foreach (var e in gc.DialogueHistory)
-                contentHeight += Text.CalcHeight(e.IsPlayer ? "> " + e.Text : e.Text, textWidth) + 2f;   // 与渲染间距一致
+            {
+                string line = DialogueLineForDraw(e, typingDisplay, typingPrep);
+                if (line == null) continue;
+                contentHeight += Text.CalcHeight(line, textWidth) + 2f;   // 与渲染间距一致
+            }
             float bottomHeight = bottomLine != null ? Text.CalcHeight(bottomLine, textWidth) : 0f;
             contentHeight += bottomHeight;
             float viewHeight = scrollRect.height;
@@ -467,7 +579,8 @@ CHANNEL OPEN. READY FOR UPLINK.";        // 原文不变
             float curY = 0f;
             foreach (var e in gc.DialogueHistory)
             {
-                string line = e.IsPlayer ? "> " + e.Text : e.Text;
+                string line = DialogueLineForDraw(e, typingDisplay, typingPrep);
+                if (line == null) continue;
                 float h = Text.CalcHeight(line, textWidth);
                 Widgets.Label(new Rect(4f, curY, textWidth, h), line);
                 curY += h + 2f;
@@ -483,6 +596,18 @@ CHANNEL OPEN. READY FOR UPLINK.";        // 原文不变
                 dialoguePinnedToBottom = false;
             else
                 dialoguePinnedToBottom = true;
+        }
+
+        // 打字条目在历史中已存在完整 Text；渲染时只显示前缀；预备段则暂不画该条（只显示游标）。
+        private string DialogueLineForDraw(CelesFD_DialogueEntry e, string typingDisplay, bool typingPrep)
+        {
+            if (e == null) return null;
+            if (e == typingEntry && dialogueState == DialogueState.ReplyTyping)
+            {
+                if (typingPrep) return null;
+                return typingDisplay ?? "";
+            }
+            return e.IsPlayer ? "> " + e.Text : e.Text;
         }
 
         private void DrawTickerBar(Rect rect, float now)

@@ -301,6 +301,42 @@ namespace CelesFeature
                 : "[CelesFD] Manual refresh rejected (cooldown / insufficient funds)");
         }
 
+        // O1 验证辅助（2026-10-28 修复批）：加急两步加权分布采样——循环生成后立即移除（不入档、不占接取名额）
+        //   前置：当前等级 allowUrgentOrders=true 且存在 valid Urgent def（L1 已放开）
+        //   测试完成后可按需删除本方法
+        [DebugAction("CelesFD", "Market: sample urgent selection x100")]
+        private static void SampleUrgentSelection()
+        {
+            CelesFD_GameComponent gc = CelesFD_GameComponent.Instance;
+            if (gc == null) { Log.Message("[CelesFD] GC null"); return; }
+            CelesFD_UnlockLevelDef lvl = gc.GetLevelDef(gc.GetEffectiveLevel());
+            if (lvl != null && !lvl.allowUrgentOrders)
+            {
+                Log.Message("[CelesFD] Urgent sampling: current level disallows urgent orders");
+                return;
+            }
+            var counts = new Dictionary<string, int>();
+            int ok = 0, fail = 0;
+            for (int i = 0; i < 100; i++)
+            {
+                int before = gc.MarketOrders.Count;
+                if (!CelesFD_MarketGenerator.TryGenerateUrgentOrder(gc) || gc.MarketOrders.Count <= before)
+                {
+                    fail++;
+                    continue;
+                }
+                CelesFD_Order o = gc.MarketOrders[gc.MarketOrders.Count - 1];
+                string key = o.templateDefName + "[" + o.entryIndex + "]";
+                counts[key] = counts.TryGetValue(key, out int c) ? c + 1 : 1;
+                gc.MarketOrders.RemoveAt(gc.MarketOrders.Count - 1);
+                ok++;
+            }
+            var lines = new List<string> { $"[CelesFD] Urgent sample: ok={ok} fail={fail}" };
+            foreach (var kv in counts.OrderByDescending(kv => kv.Value))
+                lines.Add("  " + kv.Key + " = " + kv.Value);
+            Log.Message(string.Join("\n", lines));
+        }
+
         // W-1 验证辅助：给选中 pawn 装备星铃支援呼叫器（替换同层旧衣）——呼叫器链路测试入口
         [DebugAction("CelesFD", "Grant support caller (W1)")]
         private static void GrantSupportCaller()

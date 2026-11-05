@@ -17,7 +17,12 @@ namespace CelesFeature
     {
         public override bool TryExecute(CelesFD_DialogueEngine engine) => true;
 
-        public override void OnNodeEntered(CelesFD_DialogueEngine engine)
+        public override void OnNodeEntered(CelesFD_DialogueEngine engine) => BuildOptions(engine);
+
+        // 恢复节点时只重建动态选项/派生变量，不做一次性副作用。
+        public override void OnNodeRestored(CelesFD_DialogueEngine engine) => BuildOptions(engine);
+
+        private void BuildOptions(CelesFD_DialogueEngine engine)
         {
             var stations = CelesFD_BeaconUtility.GetStations();
             engine.SetVariable("beaconCount", stations.Count);
@@ -101,7 +106,11 @@ namespace CelesFeature
     {
         public override bool TryExecute(CelesFD_DialogueEngine engine) => true;
 
-        public override void OnNodeEntered(CelesFD_DialogueEngine engine)
+        public override void OnNodeEntered(CelesFD_DialogueEngine engine) => RestoreName(engine);
+
+        public override void OnNodeRestored(CelesFD_DialogueEngine engine) => RestoreName(engine);
+
+        private void RestoreName(CelesFD_DialogueEngine engine)
         {
             int idx = (int)engine.GetVariable("beaconTarget");
             var stations = CelesFD_BeaconUtility.GetStations();

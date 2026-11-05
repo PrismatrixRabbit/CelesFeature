@@ -77,7 +77,10 @@ namespace CelesFeature
         public float LastManualRefreshRealTime = -1f;   // 手动刷新冷却时间戳（真实时间，不随暂停；游戏会话内持续）
         public int ManualRefreshCount;             // 自上次自动刷新以来的手动刷新次数（§5.5：自动刷新归零——2026-08-15 修正，删象限判定）
         public HashSet<int> AcquiredLevels = new HashSet<int>();   // 已获取等级集合（§5.3 首次升级蓝信，M3.5 用）
-        public List<CelesFD_Order> ShoppingCart = new List<CelesFD_Order>();   // 购物车（§3.6 独立 List；M5/M7 用，M2 建字段）
+        // 购物车是窗口内的临时选择，不是已付款订单；与原版 Dialog_LoadTransporters.transferables 同层。
+        // 不写入存档，读档后清空；市场订单本身的持久状态不受影响。
+        [Unsaved]
+        public List<CelesFD_Order> ShoppingCart = new List<CelesFD_Order>();
         public int NextAcceptOrderIndex;   // 全局接单序号（§5.7 FIFO 单调递增——防删除订单后 Max 复用破坏序；M6 用）
         // M6-2 A5 违约惩罚（§5.8 定稿）：
         public int PunishmentLevel = 1;    // 三级概率惩罚等级 L ∈ {1,2,3}（倍率 1.0x/2.0x/5.0x；触发后 +1 封顶 3；任意订单成功后重置 1）
@@ -129,7 +132,7 @@ namespace CelesFeature
             Scribe_Values.Look(ref LastMarketRefreshTick, "CFD_LastMarketRefreshTick", -1L);
             Scribe_Values.Look(ref ManualRefreshCount, "CFD_ManualRefreshCount", 0);
             Scribe_Collections.Look(ref AcquiredLevels, "CFD_AcquiredLevels", LookMode.Value);
-            Scribe_Collections.Look(ref ShoppingCart, "CFD_ShoppingCart", LookMode.Deep);
+            // 购物车 [Unsaved]：不写 CFD_ShoppingCart；旧存档该节点会被忽略。
             Scribe_Values.Look(ref NextAcceptOrderIndex, "CFD_NextAcceptOrderIndex", 0);
             Scribe_Values.Look(ref PunishmentLevel, "CFD_PunishmentLevel", 1);
             Scribe_Values.Look(ref FailCount, "CFD_FailCount", 0);
@@ -153,6 +156,8 @@ namespace CelesFeature
             if (OrderArchive == null) OrderArchive = new List<CelesFD_OrderArchiveEntry>();
             if (InTransitList == null) InTransitList = new List<CelesFD_LogisticsOrder>();
             if (SupportStates == null) SupportStates = new List<CelesFD_SupportState>();   // FD-G12（2026-09-02）：对称补齐 null 守卫
+            if (PersonnelOrders == null) PersonnelOrders = new List<CelesFD_PersonnelOrder>();
+            if (PendingSettlements == null) PendingSettlements = new List<CelesFD_PendingSettlement>();
             // 对话引擎持久化（D6）
             var savedVars = DialogueEngine.ExportVariables();
             Scribe_Collections.Look(ref savedVars, "CFD_DialogueVars", LookMode.Value, LookMode.Value);
@@ -173,6 +178,7 @@ namespace CelesFeature
             base.StartedNewGame();
             KeyToCredit = KeyToCreditDefault;
             RebuildKnownSettlements();   // 开局基地不触发搬迁询问
+            CelesFD_PersonnelAlertSlots.Rebuild(PersonnelOrders);
             LogData("New game initialized");
         }
 
@@ -180,6 +186,9 @@ namespace CelesFeature
         {
             base.LoadedGame();
             RebuildKnownSettlements();   // 读档基准=当前集合，不误触发
+            // 人员 Alert 槽位是运行期静态缓存，读档后必须按当前 phase 重建；
+            // 不能等阶段转换——已处于 Incoming/LeavingSoon 的订单不会再转换一次。
+            CelesFD_PersonnelAlertSlots.Rebuild(PersonnelOrders);
             LogData("Game loaded");
         }
 
@@ -292,8 +301,10 @@ namespace CelesFeature
             int keyCost = def.keyCost;
             if (Credit < cost) { failKey = "CelesFD_Keyed_PersonnelFailCredit"; return false; }
             if (QuantumKey < keyCost) { failKey = "CelesFD_Keyed_PersonnelFailKey"; return false; }
-            Credit -= cost;
+            ModifyCredit(-cost);
             if (keyCost > 0) ModifyQuantumKey(-keyCost);
+            // 服务付费计入 V（2026-10-28 用户裁决：仅支援/人员/市场购买三条路径）
+            ModifyTradeVolume(cost + keyCost * KeyToCredit);
             long now = Find.TickManager.TicksGame;
             var order = new CelesFD_PersonnelOrder
             {
@@ -659,9 +670,25 @@ namespace CelesFeature
                     Thing t = ThingMaker.MakeThing(td, item.StuffDef);
                     if (item.qualitySet && t.TryGetComp<CompQuality>() is CompQuality cq)
                         cq.SetQuality(item.qualityCategory, ArtGenerationContext.Colony);
-                    t.stackCount = Mathf.Min(left, td.stackLimit);
-                    left -= t.stackCount;
-                    things.Add(t);
+                    // 建筑订单（2026-10-28 F1）：minifiable def 发货前包成 MinifiedThing（未安装建筑）；
+                    //   每个 minified 单位独立（stackCount=1）；普通物品仍走堆叠路径
+                    if (td.Minifiable)
+                    {
+                        MinifiedThing mt = t.MakeMinified();
+                        if (mt == null)
+                        {
+                            Log.Error("[CelesFD] Logistics: MakeMinified failed for " + td.defName + " — remaining item(s) skipped");
+                            break;   // 防死循环；该 item 剩余件不发货
+                        }
+                        left--;
+                        things.Add(mt);
+                    }
+                    else
+                    {
+                        t.stackCount = Mathf.Min(left, td.stackLimit);
+                        left -= t.stackCount;
+                        things.Add(t);
+                    }
                 }
             }
             if (things.Count > 0)
@@ -814,11 +841,31 @@ namespace CelesFeature
             }
         }
         
-        public void AddDialogue(bool isPlayer, string text)
+        public void AddDialogue(bool isPlayer, string text, string nodeDefName = null)
         {
-            DialogueHistory.Add(new CelesFD_DialogueEntry { IsPlayer = isPlayer, Text = text });
+            DialogueHistory.Add(new CelesFD_DialogueEntry
+            {
+                IsPlayer = isPlayer,
+                Text = text,
+                NodeDefName = nodeDefName
+            });
             if (DialogueHistory.Count > 300)
                 DialogueHistory.RemoveRange(0, DialogueHistory.Count - 300);
+        }
+
+        // 同节点同文本判断：只用于“开窗/读档/恢复”路径的去重。
+        // 玩家主动循环回同一节点仍应正常播放，所以调用方必须用 suppressIfAlreadyShown 区分。
+        public bool HasPresentedNodeText(string nodeDefName, string text)
+        {
+            if (nodeDefName.NullOrEmpty() || text.NullOrEmpty()) return false;
+            for (int i = DialogueHistory.Count - 1; i >= 0; i--)
+            {
+                CelesFD_DialogueEntry e = DialogueHistory[i];
+                if (e == null || e.IsPlayer) continue;
+                if (e.NodeDefName == nodeDefName && e.Text == text)
+                    return true;
+            }
+            return false;
         }
 
         // ═══ M2：手动刷新（§5.5：5s 真实时间冷却 + n 花费公式；余额不足拒绝——裁决 2026-08-14） ═══
@@ -904,31 +951,43 @@ namespace CelesFeature
             // 期限（象，float 支持 0.5 半象——2026-09-24；1 象 = 900,000 ticks）：全程 float 运算最后落 ticks，禁 int 截断（0.5→0 = 接单即逾期）
             float quadrumsF = (def != null && def.orderDurationInQuadrums > 0f) ? def.orderDurationInQuadrums : 1f;
             order.state = CelesFD_OrderState.Accepted;
+            order.IsLocked = false;   // 锁定是 Available 的保留态；接取后立即释放锁定额度
             order.deadlineTick = Find.TickManager.TicksGame + (long)(quadrumsF * 900000f);
             order.acceptOrderIndex = NextAcceptOrderIndex;
             NextAcceptOrderIndex++;
             return true;
         }
 
-        // 锁定切换（§6.3 + v4.3 P1：锁定数 ≥ 该类别方向槽位数 → 满员禁用；仅 Available 单可锁）
+        // 总锁定数：所有 Available 锁定单，包含保底单（ui 总上限 = GetMaxTradeOrder）。
+        public int CountLockedAvailable()
+            => MarketOrders.Count(o => o.IsLocked && o.state == CelesFD_OrderState.Available);
+
+        // 锁定切换：
+        // - 总上限 = GetMaxTradeOrder()（接取上限与锁定上限分别计算，不相加）；
+        // - 保底单也计入总锁定数；
+        // - 类别/方向 slot 只用于“该类别是否允许锁定”，不再作为锁定数量上限。
         public bool TryToggleLock(CelesFD_Order order)
         {
             if (order == null || order.state != CelesFD_OrderState.Available) return false;
-            if (!order.IsLocked)
+            if (order.IsLocked)
             {
-                CelesFD_MarketClassDef def = order.TemplateDef;
-                if (def == null) return false;
-                int slots = GetSlotsFor(def.category, def.isBuy);
-                int locked = MarketOrders.Count(o => o.IsLocked && o.state == CelesFD_OrderState.Available
-                    && o.TemplateDef != null && !o.TemplateDef.isGuaranteed
-                    && o.TemplateDef.category == def.category && o.TemplateDef.isBuy == def.isBuy);
-                if (locked >= slots) return false;   // 满员禁用（P1）
+                order.IsLocked = false;
+                return true;
             }
-            order.IsLocked = !order.IsLocked;
+
+            CelesFD_MarketClassDef def = order.TemplateDef;
+            if (def == null) return false;
+            // 保留原语义：EasterEgg/Urgent 等零槽位类别不可锁。
+            if (GetSlotsFor(def.category, def.isBuy) <= 0) return false;
+            int cap = GetMaxTradeOrder();
+            if (cap <= 0) return false;
+            if (CountLockedAvailable() >= cap) return false;
+            order.IsLocked = true;
             return true;
         }
 
-        // 该类别方向的槽位（有效等级——负债缩水后槽位同步缩小）
+        // 该类别方向的槽位（有效等级——负债缩水后槽位同步缩小）。
+        // 仅用于判断该类别是否允许锁定；锁定数量上限已改用 GetMaxTradeOrder()。
         private int GetSlotsFor(CelesFD_MarketCategory cat, bool isBuy)
         {
             CelesFD_UnlockLevelConfigDef config = CelesFD_DefOf.CelesFD_UnlockLevelConfigDefault;
@@ -965,17 +1024,29 @@ namespace CelesFeature
             }
         }
 
+        // 购物车有效项判据（订单模板 + 首候选物都必须可解析）。
+        // UI 展示/总价/服务端结算共用，避免“卡片空白但总价仍计入”。
+        public static bool IsCartOrderValid(CelesFD_Order o)
+            => o != null && o.TemplateDef != null && o.FirstThingDef != null;
+
+        public List<CelesFD_Order> GetValidCartOrders()
+        {
+            var valid = new List<CelesFD_Order>();
+            if (ShoppingCart == null) return valid;
+            foreach (CelesFD_Order o in ShoppingCart)
+                if (IsCartOrderValid(o)) valid.Add(o);
+            return valid;
+        }
+
         // M7-2 购物车下单（用户裁决 2026-08-15）：
         //   分币种扣款——信用额侧（货 credit + 税 + 运费）扣 Credit、密钥侧（货 key）扣 QuantumKey；
         //   "均需足够才能支付"（拒绝欠款，不折算互抵）；每条目一物流单（独立空投）；TradeVolume 同收购公式计入
         public bool TryPlaceShoppingOrder(bool expedited, bool notifyArrival)
         {
-            if (ShoppingCart.Count == 0) return false;
-            // FD-G11 修复（2026-09-02）：先过滤有效订单（FirstThingDef 非空）再计价扣款——
-            // 原：按全部购物车求和扣款，null-def 订单付款不发货且不移出市场（可重复购买重复扣款）；全 null 时已扣款无退款
-            List<CelesFD_Order> validOrders = new List<CelesFD_Order>();
-            foreach (CelesFD_Order o in ShoppingCart)
-                if (o.FirstThingDef != null) validOrders.Add(o);
+            if (ShoppingCart == null || ShoppingCart.Count == 0) return false;
+            // FD-G11 修复（2026-09-02）：先过滤有效订单再计价扣款。
+            // 与 UI 共用 IsCartOrderValid/GetValidCartOrders，避免两边过滤口径漂移。
+            List<CelesFD_Order> validOrders = GetValidCartOrders();
             if (validOrders.Count == 0) return false;   // 全部无效（Def 已删）：不扣款直接失败
             // 限购预检（2026-10-24）：按 def 分组，车内份数 + 已成交 > purchaseLimit → 整单拒绝（生成闸正常不会超，防御旧档/残留）
             foreach (var g in validOrders
@@ -1015,7 +1086,9 @@ namespace CelesFeature
             ModifyCredit(-creditPay);
             if (keyPay > 0) ModifyQuantumKey(-keyPay);
             // TradeVolume（挂账裁决：成功结算按 信用额+密钥×汇率，收购/贩售统一）
-            ModifyTradeVolume(Mathf.RoundToInt(creditTotal + keyTotal * KeyToCredit));
+            // 服务部分（税/运费）按实际扣款补计，商品 V 不重复（2026-10-28 用户裁决：市场购买路径）
+            ModifyTradeVolume(Mathf.RoundToInt(creditTotal + keyTotal * KeyToCredit)
+                + Mathf.FloorToInt(tax) + Mathf.FloorToInt(shipping));
             // 生成物流单（同批次合并：一个物流单多物品——一次空投、一个物流卡片，用户裁决；时长 2026-08-15 定稿：加急 1h=2500 / 标准 24h=60000）
             long now = Find.TickManager.TicksGame;
             long duration = expedited ? 2500L : 60000L;
@@ -1291,70 +1364,103 @@ namespace CelesFeature
 
         // 武备额度刷新（N3）：价格 2n+2 密钥（2/4/6/8...递增）+ 5s 真实时间冷却 + 重置 quotaUsed
         // 模式参照 TryManualRefresh（:492-520——5s 冷却/计价/余额拒绝/message 反馈同构）
-        public bool TryManualWeaponRefresh()
+        // R-07：失败原因前置；页面用 AcceptanceReport 灰显/提示，不再只拿 false 猜。
+        public AcceptanceReport CanManualWeaponRefresh(out int cost)
         {
-            if (Time.realtimeSinceStartup - lastWeaponRefreshRealTime < 5f) return false;
-            int cost = 2 * weaponRefreshCount + 2;   // n=0→2, 1→4, 2→6...（用户裁决：仅密钥段，无信用额段）
+            cost = 2 * weaponRefreshCount + 2;   // n=0→2, 1→4, 2→6...（用户裁决：仅密钥段，无信用额段）
+            float remain = 5f - (Time.realtimeSinceStartup - lastWeaponRefreshRealTime);
+            if (remain > 0f)
+                return "CelesFD_Keyed_ArmoryCooldown".Translate(Mathf.CeilToInt(remain));
             if (QuantumKey < cost)
-            {
-                Messages.Message("CelesFD_Keyed_ArmoryNoKeyRefresh".Translate(cost), MessageTypeDefOf.RejectInput);
-                return false;
-            }
+                return "CelesFD_Keyed_ArmoryNoKeyRefresh".Translate(cost);
+            return AcceptanceReport.WasAccepted;
+        }
+
+        public AcceptanceReport TryManualWeaponRefresh()
+        {
+            AcceptanceReport can = CanManualWeaponRefresh(out int cost);
+            if (!can.Accepted) return can;
             ModifyQuantumKey(-cost);
             weaponRefreshCount++;
             lastWeaponRefreshRealTime = Time.realtimeSinceStartup;
             quotaUsedThisQuadrum = 0;
             Log.Message("[CelesFD] Weapon quota refreshed: used=0/" + QuotaCap + " cost=" + cost + " keys");
-            return true;
+            return AcceptanceReport.WasAccepted;
         }
 
         // W-3 武备页批量提交：逐项校验（等级/上限/余额）→ 计总价 → 扣款 → 逐项 pending += draft
         // 模式参照 TryPlaceShoppingOrder（:620-650——先校验后扣款、余额不足零扣款回退）
-        public bool TrySubmitSupportOrder(Dictionary<string, int> drafts)
+        // R-08：提交前的纯校验；UI 和 Try 共用，保证失败一定有 reason。
+        public AcceptanceReport CanSubmitSupportOrder(Dictionary<string, int> drafts)
         {
-            if (drafts == null || drafts.Count == 0) return false;
-            // 1. 校验 + 计价
+            if (drafts == null || drafts.Count == 0)
+                return "CelesFD_Keyed_ArmoryCheckoutEmpty".Translate();
+
+            int totalCredit = 0, totalKey = 0;
+            bool hasPositive = false;
+            foreach (var kv in drafts)
+            {
+                if (kv.Value <= 0) continue;
+                hasPositive = true;
+                CelesFD_SupportDef def = DefDatabase<CelesFD_SupportDef>.GetNamedSilentFail(kv.Key);
+                if (def == null)
+                    return "CelesFD_Keyed_ArmoryInvalidDraft".Translate();
+                if (def.unlockLevel > GetEffectiveLevel())
+                    return "CelesFD_Keyed_ArmoryLevelLocked".Translate();
+
+                CelesFD_SupportState s = GetSupportState(def, false);
+                int avail = s?.available ?? 0, pend = s?.pending ?? 0;
+                if (avail + pend + kv.Value > def.maxTotal)
+                    return "CelesFD_Keyed_ArmoryMaxTotal".Translate(def.LabelCap, def.maxTotal);
+
+                totalCredit += def.creditCost * kv.Value;
+                totalKey += def.keyCost * kv.Value;
+            }
+
+            if (!hasPositive)
+                return "CelesFD_Keyed_ArmoryCheckoutEmpty".Translate();
+            if (Credit < totalCredit)
+                return "CelesFD_Keyed_ArmoryInsufficientFunds".Translate();
+            if (QuantumKey < totalKey)
+                return "CelesFD_Keyed_ArmoryInsufficientKey".Translate(totalKey - QuantumKey);
+            return AcceptanceReport.WasAccepted;
+        }
+
+        public AcceptanceReport TrySubmitSupportOrder(Dictionary<string, int> drafts)
+        {
+            AcceptanceReport can = CanSubmitSupportOrder(drafts);
+            if (!can.Accepted) return can;
+
+            // 1. 计价 + 收集（Can 已校验，故这里不会失败）
             int totalCredit = 0, totalKey = 0;
             var validItems = new List<KeyValuePair<CelesFD_SupportDef, int>>();
             foreach (var kv in drafts)
             {
                 if (kv.Value <= 0) continue;
                 CelesFD_SupportDef def = DefDatabase<CelesFD_SupportDef>.GetNamedSilentFail(kv.Key);
-                if (def == null) continue;
-                // 等级校验
-                if (def.unlockLevel > GetEffectiveLevel()) return false;
-                // 上限校验
-                CelesFD_SupportState s = GetSupportState(def, false);
-                int avail = s?.available ?? 0, pend = s?.pending ?? 0;
-                if (avail + pend + kv.Value > def.maxTotal) return false;
                 validItems.Add(new KeyValuePair<CelesFD_SupportDef, int>(def, kv.Value));
                 totalCredit += def.creditCost * kv.Value;
                 totalKey += def.keyCost * kv.Value;
             }
-            if (validItems.Count == 0) return false;
-            // 2. 余额校验（零扣款回退）
-            if (Credit < totalCredit || QuantumKey < totalKey)
-            {
-                Messages.Message("CelesFD_Keyed_ArmoryInsufficientFunds".Translate(), MessageTypeDefOf.RejectInput);
-                return false;
-            }
-            // 3. 扣款
+            // 2. 扣款
             ModifyCredit(-totalCredit);
             ModifyQuantumKey(-totalKey);
-            // 4. 入账 pending
+            // 服务付费计入 V（2026-10-28 用户裁决：仅支援/人员/市场购买三条路径）
+            ModifyTradeVolume(totalCredit + totalKey * KeyToCredit);
+            // 3. 入账 pending
             foreach (var item in validItems)
             {
                 CelesFD_SupportState s = GetSupportState(item.Key, true);
                 s.pending += item.Value;
                 s.pendingSinceTick = Find.TickManager.TicksGame;
             }
-            // 5. 初次购买赠送呼叫器（武备方案 §2.1——一次性，flag 短路零开销）
+            // 4. 初次购买赠送呼叫器（武备方案 §2.1——一次性，flag 短路零开销）
             if (!FirstSupportPurchaseDone)
             {
                 FirstSupportPurchaseDone = true;
                 DeliverSupportCallerGift();
             }
-            return true;
+            return AcceptanceReport.WasAccepted;
         }
 
         // 初次购买武备支援：空投赠送一台支援呼叫信标（DeliverLogistics 同款链——TradeDropSpot + BeaconFaction）

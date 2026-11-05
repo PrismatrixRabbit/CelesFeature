@@ -36,6 +36,10 @@ namespace CelesFeature
 
         // 节点进入时执行（节点 entryComps）：默认无操作；供刷新变量 / 注入动态选项覆写
         public virtual void OnNodeEntered(CelesFD_DialogueEngine engine) { }
+
+        // 恢复已进入节点时执行：只允许重建派生 UI 状态（动态选项/字符串变量），
+        // 不得执行 Resource/SetVariable 等一次性副作用。
+        public virtual void OnNodeRestored(CelesFD_DialogueEngine engine) { }
     }
 
     // ═══ 通用资源 comp：检查 + 操作 合一，XML 参数化配置（元素名=操作，值=数量；None 隐含仅检查） ═══
@@ -162,7 +166,11 @@ namespace CelesFeature
     {
         public override bool TryExecute(CelesFD_DialogueEngine engine) => true;   // entryComp 不用于选项动作
 
-        public override void OnNodeEntered(CelesFD_DialogueEngine engine)
+        public override void OnNodeEntered(CelesFD_DialogueEngine engine) => BuildOptions(engine);
+
+        public override void OnNodeRestored(CelesFD_DialogueEngine engine) => BuildOptions(engine);
+
+        private void BuildOptions(CelesFD_DialogueEngine engine)
         {
             engine.SetVariable("beaconCount", 3f);
             engine.ClearDynamicOptions();

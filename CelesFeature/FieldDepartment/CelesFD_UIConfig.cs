@@ -15,8 +15,8 @@ namespace CelesFeature
         public const float CardMinHeight = 82f;      // 高度保底（内容 ~78px，防窄窗文本遮挡）
         public const float CardGap = 4f;
         public const float CardLeftW = 60f;          // 左区宽（品名区 ≈ 4.4 字符——修复 4 汉字触发滚动晃动）
-        public const float CardRightW = 76f;         // 右区宽（有锁钮）
-        public const float CardRightWNarrow = 70f;   // 右区宽（无锁钮）
+        public const float CardRightW = 84f;         // 右区宽（有锁钮；R-11：容纳按钮/锁定）
+        public const float CardRightWNarrow = 84f;   // 右区宽（无锁钮；R-11：容纳移除/状态）
         public const float CardStripH = 8f;          // 底部色条带高
         public const float NameScrollSpeed = 30f;    // 品名往复滚动速度（px/s）
 
@@ -93,6 +93,8 @@ namespace CelesFeature
         // 等级头（武备/人员两栏共用）：文字高度以 ScaledLineHeight 实测驱动（修"等级：x"下部截断——
         //   旧实现用 cardH×0.25 派生高，人员卡 64px 派生 16px < 行高必截断；两侧统一改此实现）
         // 坐标空间：滚动内容坐标（x=0 起）。返回占用高度。
+        public static float LevelHeaderHeight => ScaledLineHeight(FontSub) + 2f + 5f + CardGap;
+
         public static float DrawLevelHeader(float y, float width, int level, int currentLevel)
         {
             var style = GetScaledStyle(FontSub);
@@ -102,7 +104,7 @@ namespace CelesFeature
             GUI.Label(new Rect(0f, y, width, h), "CelesFD_Keyed_Level".Translate(level), style);
             GUI.color = prev;
             Widgets.DrawLineHorizontal(0f, y + h + 1f, width);
-            return h + 5f + CardGap;
+            return LevelHeaderHeight;
         }
 
         // 卡片骨架（武备/人员卡共用）：底色 + icon 左上（0.7h，缺省安全）+ 品名底部整宽（LowerLeft）
@@ -144,17 +146,41 @@ namespace CelesFeature
             return new GUIStyle(GetScaledStyle(size));
         }
 
-        // 帮助长文统一绘制（抽取 #3 + 风格统一 1b：三页同字号同留间隔——CurFontStyle 基准对齐其他 description；
-        //   滚动支持：协议化长文（Info×3）超出子页高度——16f 滚动条预留（规范七.3），内容高实测 CalcLabelHeight）
+        // R-06：帮助与详情共用的唯一子页正文接口。
+        // 原版对应 Widgets.LabelScrollable（Widgets.cs:998-1042）：先实测内容高，再交给滚动容器。
+        public static void DrawDetailPanel(Rect rect, string title, string body, ref Vector2 scrollPos)
+        {
+            if (body == null) body = "";
+            Rect inner = rect.ContractedBy(10f);
+            if (inner.height <= 0f || inner.width <= 0f) return;
+
+            GameFont prevFont = Text.Font;
+            Text.Font = GameFont.Small;
+            float titleH = 0f;
+            if (!title.NullOrEmpty())
+            {
+                titleH = Text.LineHeightOf(GameFont.Small) + 6f;
+                Widgets.Label(new Rect(inner.x, inner.y, inner.width, titleH), title);
+            }
+
+            float bodyY = inner.y + titleH;
+            Rect bodyRect = new Rect(inner.x, bodyY, inner.width, Mathf.Max(0f, inner.yMax - bodyY));
+            bool prevWrap = Text.WordWrap;
+            Text.WordWrap = true;
+            float contentW = Mathf.Max(1f, bodyRect.width - 16f);
+            float contentH = Text.CalcHeight(body, contentW);
+            Rect view = new Rect(0f, 0f, contentW, Mathf.Max(contentH, 1f));
+            Widgets.BeginScrollView(bodyRect, ref scrollPos, view, showScrollbars: true);
+            GUI.Label(new Rect(0f, 0f, contentW, contentH), body, Text.CurFontStyle);
+            Widgets.EndScrollView();
+            Text.WordWrap = prevWrap;
+            Text.Font = prevFont;
+        }
+
+        // 兼容包装：帮助长文仍可调用旧名。
         public static void DrawInfoText(Rect rect, string text, ref Vector2 scrollPos)
         {
-            GUIStyle style = new GUIStyle(Text.CurFontStyle);
-            style.wordWrap = true;
-            float contentWidth = rect.width - 16f;
-            float contentH = CalcLabelHeight(text, contentWidth);
-            Widgets.BeginScrollView(rect, ref scrollPos, new Rect(0f, 0f, contentWidth, contentH));
-            GUI.Label(new Rect(0f, 0f, contentWidth, contentH), text, style);
-            Widgets.EndScrollView();
+            DrawDetailPanel(rect, null, text, ref scrollPos);
         }
 
         // 锁定卡"封锁线"（2026-09-06 细节批）：底侧半透黑条带（全卡宽、恰容文本）+ 居中略大灰字（FontSub）

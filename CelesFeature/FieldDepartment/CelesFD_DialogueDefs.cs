@@ -46,6 +46,7 @@ namespace CelesFeature
     public class CelesFD_DialogueNodeDef : Def
     {
         public string nodeText;                 // 节点文本（支持 {varName} 插值；defInjected 翻译）
+        public bool resumeOnOpen;               // 开窗时恢复此节点（默认 false；当前无节点启用，未来特殊节点使用）
         public List<CelesFD_DialogueActionCompProperties> entryComps;   // 进入节点时执行（刷新变量 / 注入动态选项）
         public List<CelesFD_DialogueOptionDef> options;
     }

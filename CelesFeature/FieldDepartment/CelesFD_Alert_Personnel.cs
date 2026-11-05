@@ -136,6 +136,24 @@ namespace CelesFeature
                 if (GetLeaving(i) == null) { leavingSlots[i] = order; return; }
         }
 
+        // 读档重建（GameComponent.LoadedGame 调用）：
+        // 静态槽位不会随存档保存；已处于 Incoming/LeavingSoon 的订单不会再走一次阶段转换，
+        // 必须按当前 phase 重新分配，否则 Alert 会永久消失。
+        public static void Rebuild(IReadOnlyList<CelesFD_PersonnelOrder> orders)
+        {
+            ClearAll();
+            if (orders == null) return;
+            for (int i = 0; i < orders.Count; i++)
+            {
+                CelesFD_PersonnelOrder o = orders[i];
+                if (o == null || o.Def == null) continue;
+                if (o.phase == CelesFD_PersonnelOrder.Phase.Incoming)
+                    AssignIncoming(o);
+                else if (o.phase == CelesFD_PersonnelOrder.Phase.LeavingSoon)
+                    AssignLeaving(o);
+            }
+        }
+
         // 跨存档清理（GameComponent 构造函数调用）
         public static void ClearAll()
         {

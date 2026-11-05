@@ -126,7 +126,7 @@ namespace CelesFeature
                 return;
             }
             currentNode = node;
-            RefreshDynamicOptions();   // 节点进入：执行 entryComps（刷新变量 / 注入动态选项）
+            RefreshDynamicOptions(false);   // 正常进入：执行 entryComps（刷新变量 / 注入动态选项）
             if (currentTree != null && !currentTree.isRoot)
                 SavedGameNode = currentNode.defName;   // game 树内节点变化自动保存进度
             // 发布清理（2026-08-25）：高频日志——Log.Message($"[CelesFD] GotoNode '{nodeDefName}'");
@@ -170,15 +170,24 @@ namespace CelesFeature
             return result;
         }
 
-        // 节点进入：清空并重新生成动态选项（entryComps 的 OnNodeEntered）
-        private void RefreshDynamicOptions()
+        // 节点进入/恢复：清空并重新生成动态选项。
+        // restoring=true 只调 OnNodeRestored，避免 Resource/SetVariable 等一次性 entryComp 重跑（重复发奖）。
+        private void RefreshDynamicOptions(bool restoring)
         {
             dynamicOptions.Clear();
-            if (currentNode?.entryComps != null)
-                foreach (var cp in currentNode.entryComps)
-                    if (cp != null && cp.compClass != null)
-                        cp.MakeComp().OnNodeEntered(this);
+            if (currentNode?.entryComps == null) return;
+            foreach (var cp in currentNode.entryComps)
+            {
+                if (cp == null || cp.compClass == null) continue;
+                CelesFD_DialogueActionComp comp = cp.MakeComp();
+                if (restoring)
+                    comp.OnNodeRestored(this);
+                else
+                    comp.OnNodeEntered(this);
+            }
         }
+
+        public void RefreshDynamicOptionsForRestore() => RefreshDynamicOptions(true);
 
         public void ClearDynamicOptions() => dynamicOptions.Clear();
         public void AddDynamicOption(CelesFD_ResolvedOption o) => dynamicOptions.Add(o);
@@ -267,19 +276,34 @@ namespace CelesFeature
                 var n = DefDatabase<CelesFD_DialogueNodeDef>.GetNamedSilentFail(nodeName);
                 if (n != null) currentNode = n;
             }
+            // 这里只恢复 tree/node 语义状态。动态选项在 FinishStartup 的恢复路径统一重建，
+            // 避免读档 ResolvingCrossRefs 阶段提前访问 World/地图。
         }
 
         // ═══ D7：根树选择 ═══
-        public void StartRootTree()
+        // preserveCurrentIfSameNode=true：开窗路径。如果当前树/节点就是本次根树起点，
+        // 不调用 GotoNode，避免重复执行 entryComps（Resource 会重复发奖）。
+        public bool StartRootTree(bool preserveCurrentIfSameNode = false)
         {
             foreach (var tree in DefDatabase<CelesFD_DialogueTreeDef>.AllDefsListForReading)
-                if (tree.isRoot && CheckConditions(tree.conditions))
+            {
+                if (!tree.isRoot || !CheckConditions(tree.conditions)) continue;
+
+                if (preserveCurrentIfSameNode
+                    && currentTree == tree
+                    && currentNode != null
+                    && currentNode.defName == tree.startNode)
                 {
-                    currentTree = tree;
-                    GotoNode(tree.startNode);
-                    return;
+                    RefreshDynamicOptionsForRestore();
+                    return true;
                 }
+
+                currentTree = tree;
+                GotoNode(tree.startNode);
+                return true;
+            }
             Log.Warning("[CelesFD] No root tree available");
+            return false;
         }
 
         // ═══ 跨树跳转（D7 扩展）：进入指定树，恢复进度或从 startNode 开始 ═══

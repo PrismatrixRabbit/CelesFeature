@@ -1,6 +1,7 @@
 using System.Collections.Generic;
 using System.Linq;
 using RimWorld;
+using UnityEngine;
 using Verse;
 
 namespace CelesFeature
@@ -42,12 +43,22 @@ namespace CelesFeature
             MarketPools pools = Phase3BuildPools(gc, effLevel);
             Phase4Guaranteed(gc, pools.guaranteed);
             Phase5Fill(gc, pools, effLevel);
+            // 手动刷新保留锁定；自然/季度刷新在填充完成后才把保留单恢复为普通单。
+            // 注意：必须在 Phase5Fill 之后清锁，否则填充预算会把保留单当成 0 个锁定单。
+            if (!isManual) ExpireAllLocks(gc);
             Phase7Sort(gc);   // Phase 6 彩蛋已并入 Open 池（2026-08-15 用户裁决——前置满足入池，无独立 Phase 6）
 
             gc.LastMarketRefreshTick = now;
             if (!isManual) gc.ManualRefreshCount = 0;   // 自动刷新（开局/周期）归零——草案 §5.5"每象第三日刷新点归零"（2026-08-15 修正）
             gc.RefreshNews();   // M0 挂接点：要闻随市场刷新重随机
             Log.Message($"[CelesFD] Market refreshed at tick {now}: {gc.MarketOrders.Count(o => o.state == CelesFD_OrderState.Available)} available orders");
+        }
+
+        // 自然刷新边界：锁定单先保留并参与本轮填充，最后才恢复为普通单。
+        private static void ExpireAllLocks(CelesFD_GameComponent gc)
+        {
+            for (int i = 0; i < gc.MarketOrders.Count; i++)
+                gc.MarketOrders[i].IsLocked = false;
         }
 
         // ═══ Phase 1 清理 ═══
@@ -75,9 +86,7 @@ namespace CelesFeature
                     gc.MarketOrders.RemoveAt(i);
                     continue;
                 }
-
-                // 3. 锁定单保留且锁当场消耗（豁免仅一次，防永久豁免）
-                if (o.IsLocked) o.IsLocked = false;
+                // 锁定单必须保留到 Phase5 填充完；是否过期由 RefreshMarket 在自然刷新末尾统一处理。
             }
         }
 
@@ -261,38 +270,33 @@ namespace CelesFeature
             int preciousBuy = lvl.preciousSlots?.buy ?? 0;
             int preciousSell = lvl.preciousSlots?.sell ?? 0;
 
-            // P1 边界：锁定单数本身 > 槽位数 → dev 断言（UI 满员禁用后不可达）
-            AssertLockedWithinSlots(gc, CelesFD_MarketCategory.Precious, true, preciousBuy);
-            AssertLockedWithinSlots(gc, CelesFD_MarketCategory.Precious, false, preciousSell);
-            AssertLockedWithinSlots(gc, CelesFD_MarketCategory.Internal, true, internalBuy);
-            AssertLockedWithinSlots(gc, CelesFD_MarketCategory.Internal, false, internalSell);
-            AssertLockedWithinSlots(gc, CelesFD_MarketCategory.Open, true, openBuy);
-            AssertLockedWithinSlots(gc, CelesFD_MarketCategory.Open, false, openSell);
+            // 注意：锁定单可以超过类别/方向 slot（珍贵单连续保留是允许语义），
+            // 因此不能再断言 locked <= slot。
 
             // 1. 珍贵固定槽（独立预算；P1：填充数 = max(0, 槽位 - 该方向锁定单数)）
             FillFromPool(gc, pools.precious, true, Max0(preciousBuy - CountLocked(gc, CelesFD_MarketCategory.Precious, true)), pools);
             FillFromPool(gc, pools.precious, false, Max0(preciousSell - CountLocked(gc, CelesFD_MarketCategory.Precious, false)), pools);
 
-            // 2. 珍贵随机（marketPreciousChance 每轮 -0.35，命中 → 抽一单挤占对应方向开放槽——须在开放填充前）
-            float chance = lvl.marketPreciousChance;
-            while (chance >= 0f && pools.precious.Count > 0)
+            // 2. 珍贵随机（2026-10-28 修复批：marketPreciousChance 按百分数解释 + 单次掷骰）
+            //    命中 → 生成一张“额外”Precious 单并挤占对应方向开放槽（须在开放填充前）；
+            //    方向无开放槽可挤占 → 跳过（不生成负槽/不触发 CheckOverflow）
+            float preciousChance = lvl.marketPreciousChance;
+            int extraPreciousBuy = 0, extraPreciousSell = 0;
+            if (preciousChance > 0f && pools.precious.Count > 0 && Rand.Chance(preciousChance))
             {
-                float r = Rand.Range(0f, 100f);
-                if (r < chance * 100f)
+                CelesFD_MarketClassDef def = PickDef(pools.precious, null, pools,
+                    d => d.isBuy ? openBuy > 0 : openSell > 0);
+                if (def != null)
                 {
-                    CelesFD_MarketClassDef def = PickDef(pools.precious, null, pools);
-                    if (def != null)
+                    CelesFD_MarketEntry entry = PickEntry(def, pools);
+                    if (entry != null)
                     {
-                        CelesFD_MarketEntry entry = PickEntry(def, pools);
-                        if (entry != null)
-                        {
-                            MakeOrderAndAdd(gc, def, entry);
-                            ConsumeRemaining(pools, def);
-                            if (def.isBuy) openBuy--; else openSell--;
-                        }
+                        MakeOrderAndAdd(gc, def, entry);
+                        ConsumeRemaining(pools, def);
+                        if (def.isBuy) { openBuy--; extraPreciousBuy++; }
+                        else { openSell--; extraPreciousSell++; }
                     }
                 }
-                chance -= 0.35f;
             }
 
             // 3. 内部池按 internalSlots.buy/sell 分别填满
@@ -303,9 +307,11 @@ namespace CelesFeature
             FillFromPool(gc, pools.open, true, Max0(openBuy - CountLocked(gc, CelesFD_MarketCategory.Open, true)), pools);
             FillFromPool(gc, pools.open, false, Max0(openSell - CountLocked(gc, CelesFD_MarketCategory.Open, false)), pools);
 
-            // CheckOverflow dev 断言（v4.3 P1 修正后不可达——触发即填充逻辑 bug）
-            AssertNotOverflow(gc, CelesFD_MarketCategory.Precious, true, preciousBuy);
-            AssertNotOverflow(gc, CelesFD_MarketCategory.Precious, false, preciousSell);
+            // CheckOverflow dev 断言：slot 是生成预算，不是市场总容量；
+            // 保留锁定单允许超过 slot（珍贵连续保留），断言只检查本轮新增未超预算。
+            // 珍贵随机单额外挤占开放槽，断言额度叠加本次随机命中数。
+            AssertNotOverflow(gc, CelesFD_MarketCategory.Precious, true, preciousBuy, extraPreciousBuy);
+            AssertNotOverflow(gc, CelesFD_MarketCategory.Precious, false, preciousSell, extraPreciousSell);
             AssertNotOverflow(gc, CelesFD_MarketCategory.Internal, true, internalBuy);
             AssertNotOverflow(gc, CelesFD_MarketCategory.Internal, false, internalSell);
             AssertNotOverflow(gc, CelesFD_MarketCategory.Open, true, openBuy);
@@ -319,20 +325,21 @@ namespace CelesFeature
                 && o.TemplateDef != null && !o.TemplateDef.isGuaranteed   // 保底不占槽（v4.7）
                 && o.TemplateDef.category == cat && o.TemplateDef.isBuy == isBuy);
 
-        private static void AssertLockedWithinSlots(CelesFD_GameComponent gc, CelesFD_MarketCategory cat, bool isBuy, int slots)
+        // 新语义下 slot 是“本轮生成预算”，不是市场总容量。
+        // 保留锁定单可以超过 slot；断言只检查“本轮新增”没有超出预算。
+        // allowed = max(slot, retained) + extra：retained 已超过 slot 时剩余预算为 0；
+        // extra 是珍贵随机额外单（它额外挤占开放槽，不属于固定珍贵槽）。
+        private static void AssertNotOverflow(CelesFD_GameComponent gc, CelesFD_MarketCategory cat, bool isBuy,
+            int slots, int extra = 0)
         {
-            int locked = CountLocked(gc, cat, isBuy);
-            if (locked > slots)
-                Log.Error($"[CelesFD] CheckOverflow(locked): {cat} {isBuy} locked {locked} > slot {slots} — locked cap violated");
-        }
-
-        private static void AssertNotOverflow(CelesFD_GameComponent gc, CelesFD_MarketCategory cat, bool isBuy, int slots)
-        {
+            int retained = CountLocked(gc, cat, isBuy);
             int count = gc.MarketOrders.Count(o => o.state == CelesFD_OrderState.Available
-                && o.TemplateDef != null && !o.TemplateDef.isGuaranteed   // 保底不占槽（v4.7 修正——排除后断言恢复不可达）
+                && o.TemplateDef != null && !o.TemplateDef.isGuaranteed
                 && o.TemplateDef.category == cat && o.TemplateDef.isBuy == isBuy);
-            if (count > slots)
-                Log.Error($"[CelesFD] CheckOverflow: {cat} {isBuy} {count} > slot {slots} — fill logic bug");
+            int allowed = Mathf.Max(slots, retained) + Mathf.Max(0, extra);
+            if (count > allowed)
+                Log.Error($"[CelesFD] CheckOverflow: {cat} {isBuy} available {count} > allowed {allowed} " +
+                          $"(slot {slots}, retained {retained}, extra {extra}) — fill budget bug");
         }
 
         // 通用填充：target 为 P1 扣除锁定后的新增额度（循环 target 次；池空不互借；Def 耗尽出池）
@@ -356,9 +363,11 @@ namespace CelesFeature
         }
 
         // ═══ OP_ExtractItem（M4 §4.3 两步定稿）：Def 权重（validLevelWeightFactor）→ entry 权重（thingWeight）→ filter 内等权重 ═══
-        private static CelesFD_MarketClassDef PickDef(List<CelesFD_MarketClassDef> pool, bool? isBuy, MarketPools pools)
+        private static CelesFD_MarketClassDef PickDef(List<CelesFD_MarketClassDef> pool, bool? isBuy, MarketPools pools,
+            System.Func<CelesFD_MarketClassDef, bool> extraFilter = null)
         {
             var candidates = pool.Where(d => (!isBuy.HasValue || d.isBuy == isBuy.Value)
+                && (extraFilter == null || extraFilter(d))
                 && HasUsableEntryIn(d, pools)
                 && (!pools.remainingByDef.TryGetValue(d, out int lim) || lim > 0)).ToList();
             if (candidates.Count == 0) return null;
@@ -440,8 +449,10 @@ namespace CelesFeature
         }
 
         // ═══ M6-6 突发订单生成（v4.3 B1：IncidentWorker 调用；复用 MakeOrderAndAdd + 立即接取） ═══
-        // Urgent 类别 + validLevel 含有效等级的模板 Def 等权随机 → 生成 → 默认已接取（短期限 2 天 + FIFO 序）
-        // 计入 maxTradeOrder 上限（满则跳过——防绕过接取限制）；无模板 → 返回 false（下个 interval 重试）
+        // 2026-10-28 两步加权（O1）：先按 Def 抽（validLevelWeightFactor）→ 再按 entry 抽（thingWeight）；
+        //   原实现每个 (def, entry) 等权 → entry 多的 Def 概率被放大、thingWeight 不生效。
+        // Urgent 类别 + validLevel 含有效等级 → 生成 → 默认已接取（短期限 2 天 + FIFO 序）
+        // 计入 maxTradeOrder 上限（满则跳过——防绕过接取限制）；无模板/全 0 权重 → 返回 false（下个 interval 重试）
         public static bool TryGenerateUrgentOrder(CelesFD_GameComponent gc)
         {
             if (gc == null) return false;
@@ -451,7 +462,8 @@ namespace CelesFeature
             int eff = gc.GetEffectiveLevel();
             string levelDefName = config != null && config.unlockLevel != null
                 && eff >= 0 && eff < config.unlockLevel.Count ? config.unlockLevel[eff] : null;
-            var candidates = new List<(CelesFD_MarketClassDef def, CelesFD_MarketEntry entry)>();
+            // ① Def 候选：至少一个可展开且权重 > 0 的 entry
+            var defCandidates = new List<CelesFD_MarketClassDef>();
             foreach (CelesFD_MarketClassDef def in DefDatabase<CelesFD_MarketClassDef>.AllDefsListForReading)
             {
                 if (def.category != CelesFD_MarketCategory.Urgent || def.includeThings == null) continue;
@@ -459,12 +471,18 @@ namespace CelesFeature
                 if (!gc.MarketDefHasRemaining(def)) continue;   // 限购已满
                 // 限购 Def：已有订单（履约中）时不再生成第二份，防同单多份已接取
                 if (def.purchaseLimit > 0 && gc.MarketOrders.Any(o => o.templateDefName == def.defName)) continue;
-                foreach (CelesFD_MarketEntry e in def.includeThings)
-                    if (GetExpand(e) is List<ThingDef> exp && exp.Count > 0)
-                        candidates.Add((def, e));
+                if (!def.includeThings.Any(e => e.thingWeight > 0f && (GetExpand(e)?.Count ?? 0) > 0)) continue;
+                defCandidates.Add(def);
             }
-            if (candidates.Count == 0) return false;
-            var (selDef, selEntry) = candidates.RandomElement();   // 简化等权（Phase 3 权重体系留作突发增强）
+            if (defCandidates.Count == 0) return false;
+            // ② Def 权重（全 0 → TryRandomElementByWeight 返回 false，本次不生成）
+            if (!defCandidates.TryRandomElementByWeight(d => d.validLevelWeightFactor, out CelesFD_MarketClassDef selDef))
+                return false;
+            // ③ 该 Def 内 entry 权重（0 权重跳过）
+            List<CelesFD_MarketEntry> entryCandidates = selDef.includeThings
+                .Where(e => e.thingWeight > 0f && (GetExpand(e)?.Count ?? 0) > 0).ToList();
+            if (!entryCandidates.TryRandomElementByWeight(e => e.thingWeight, out CelesFD_MarketEntry selEntry))
+                return false;
             MakeOrderAndAdd(gc, selDef, selEntry);
             CelesFD_Order order = gc.MarketOrders[gc.MarketOrders.Count - 1];
             order.state = CelesFD_OrderState.Accepted;

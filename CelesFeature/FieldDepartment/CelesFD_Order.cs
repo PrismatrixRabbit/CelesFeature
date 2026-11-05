@@ -32,7 +32,7 @@ namespace CelesFeature
         public float orderValue;              // 价值（排序用，§3.2 公式）
         public float thingExtraFameFactor = 1f;  // 该 entry 的声望乘数快照（fame = round(fameReward × factor)，v4.4 单 entry）
         public CelesFD_OrderState state = CelesFD_OrderState.Available;
-        public bool IsLocked;                 // 锁定标记（豁免一次刷新，Phase 1 当场消耗）
+        public bool IsLocked;                 // 锁定标记（手动刷新保留；自然刷新填充完成后恢复普通单）
         public long deadlineTick = -1;        // 履约截止（已接取；-1 = 未接取）
         public int acceptOrderIndex = -1;     // 全局接单顺序（M6 FIFO 填充；-1 = 未接取）
         public bool intervened;               // M6-6 突发单介入标记（开始装载/首次发射后逾期计入成败，§5.7；存档）
@@ -49,26 +49,30 @@ namespace CelesFeature
         private static readonly System.Reflection.FieldInfo filterCategoriesField =
             AccessTools.Field(typeof(ThingFilter), "categories");
 
-        // 材质类别反射（ThingFilter.cs:69 private List<StuffCategoryDef>）——FD-G36（2026-09-02）：
-        // 原版 Allows(Thing)（:874-903）无材质检查段（品质/耐久有、材质无）；stuffCategoriesToAllow 仅在
-        // ResolveReferences :421 展开，def 级 allowedDefs 不能表达实例材质（同 Def 布制/皮制之分是实例属性）
-        private static readonly System.Reflection.FieldInfo filterStuffCatsField =
-            AccessTools.Field(typeof(ThingFilter), "stuffCategoriesToAllow");
-
-        // 装填/结算匹配入口（FD-G36 2026-09-02；批 2.5 修复 2026-09-24 全面迁 entry 层）：
-        //   filter.Allows(Thing)（物品级）+ entry 层材质双通道补充检查（实例级）——
-        //   原版 Allows(Thing) 无材质检查段；类别/def 两通道均只约束带材质物品，正交叠加。
-        //   批 2.5 修复：stuffCategoriesToAllow 从 filter 内迁至 entry 层（filter 反射通道废弃——
-        //   ResolveReferences :421 会把类别内材质塞进 allowedDefs 污染物品候选集）
+        // 装填/结算匹配入口（FD-G36 2026-09-02；批 2.5 修复 2026-09-24 全面迁 entry 层；
+        //   C# 修复批 2026-10-28：MinifiedThing 解包 + 材质/品质严匹配）：
+        //   - 先解包 MinifiedThing 内层（建筑订单交付/装填；ThingFilter.Allows 自身也解包，
+        //     但 entry 层材质检查读 thing.Stuff，必须用内层实例）
+        //   - filter.Allows(Thing)（物品级）+ entry 层材质双通道（实例级）
+        //   - 有材质约束但物品无 Stuff → 拒绝；有品质范围但物品无品质 → 拒绝
+        //   - 批 2.5 修复：stuffCategoriesToAllow 从 filter 内迁至 entry 层（filter 反射通道废弃——
+        //     ResolveReferences :421 会把类别内材质塞进 allowedDefs 污染物品候选集）
         public bool EntryFilterAllows(Thing thing)
         {
+            if (thing == null) return false;
+            if (thing is MinifiedThing mt && mt.InnerThing != null) thing = mt.InnerThing;
             ThingFilter f = EntryFilter;
             if (f == null || !f.Allows(thing)) return false;
-            if (thing.Stuff != null)
+            CelesFD_MarketEntry entry = Entry;
+            if (entry != null)
             {
-                CelesFD_MarketEntry entry = Entry;
-                if (entry != null)
+                bool hasStuffConstraint =
+                    (entry.stuffCategoriesToAllow != null && entry.stuffCategoriesToAllow.Count > 0)
+                    || (entry.stuffDefsToAllow != null && entry.stuffDefsToAllow.Count > 0);
+                if (hasStuffConstraint)
                 {
+                    // 无材质物品不接受材质约束单（原实现在 Stuff==null 时整段跳过）
+                    if (thing.Stuff == null) return false;
                     // 类别通道（形态 A：任意石质等）
                     if (entry.stuffCategoriesToAllow != null && entry.stuffCategoriesToAllow.Count > 0
                         && !(thing.Stuff.stuffProps != null && thing.Stuff.stuffProps.categories != null
@@ -80,6 +84,10 @@ namespace CelesFeature
                         return false;
                 }
             }
+            // 品质范围约束：原版 Allows 只对“有品质物品”做范围检查，无品质物品（火箭筒等）会漏过
+            // allowedQualities 为 ThingFilter 私有字段（ThingFilter.cs:36）；1.6 公共属性 AllowedQualityLevels 直读
+            if (f.AllowedQualityLevels != QualityRange.All && !thing.TryGetQuality(out _))
+                return false;
             return true;
         }
 

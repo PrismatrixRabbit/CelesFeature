@@ -1,3 +1,18 @@
+// ═══════════════════════════════════════════════════════════════════════════════
+//  R1 · 电力解耦 —— 本文件整体停用（CELES-IM-FIX-02 §4.3，注释档）
+//
+//  停用理由：
+//    · 中枢塔的 XML 已注释 CompProperties_Power / CompProperties_Flickable /
+//      CelesIM_CompProperties_ProducerPower —— 组件不再实例化，PowerOutput 无处可写；
+//    · 配套的 stat 链（CelesIM_DefOf.Celes_ProducerPowerAdjust、Stats_Building.xml 的
+//      Celes_ProducerPowerAdjust StatDef 与两个 StatPart）同批停用；
+//    · props 类不能单独留：它的构造函数里写着 compClass = typeof(CelesIM_CompProducerPower)，
+//      只停 comp 类会立刻 CS0246。
+//
+//  按 02 §三点七：本批 C# 改动属「注释」档（可能回滚，留作历史参照），删除留到发布后的独立清理。
+//  ═══════════════════════════════════════════════════════════════════════════════
+#if false
+
 using RimWorld;
 using Verse;
 
@@ -68,3 +83,5 @@ namespace CelesFeature
         }
     }
 }
+
+#endif

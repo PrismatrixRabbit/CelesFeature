@@ -366,10 +366,12 @@ namespace CelesFeature
 
         // ═══ 注册/注销（同步 O(1)；注销含节点消失级联——迁移路径，与超载级联断不同路）═══
         // producer 注册/注销尾部触发干扰重算（存在数口径——E 批）
+        // R3：ActiveCore 是 R3 方形场的生产者，干扰重算后必须让场地管理器重算 core 归属与绑定
         public void Notify_ProducerSpawned(CelesIM_CompThreadProducer producer)
         {
             if (producer != null && !producers.Contains(producer)) producers.Add(producer);
             RecalcInterference();
+            Notify_AmplifierFieldCoreChanged();
         }
 
         public void Notify_ProducerDespawned(CelesIM_CompThreadProducer producer)
@@ -378,6 +380,13 @@ namespace CelesFeature
             producers.Remove(producer);
             CascadeChildrenLost(producer.parent);
             RecalcInterference();
+            Notify_AmplifierFieldCoreChanged();
+        }
+
+        // R3：core 切换的唯一通知点（RecalcInterference 之后）
+        private void Notify_AmplifierFieldCoreChanged()
+        {
+            CelesIM_AmplifierFieldManager.For(map)?.OnActiveCoreMayHaveChanged();
         }
 
         public void Notify_RelaySpawned(CelesIM_CompThreadRelay relay)
@@ -532,6 +541,9 @@ namespace CelesFeature
             // 对账重连已取消（2026-09-20 裁决：读档保留档内状态，不被动重构——
             // 超载被断/手动断开设备读档后保持未绑定，仅玩家主动行为触发连接）
             RecalcInterference();   // 读档终态干扰重算（[Unsaved] 停机旗标重导出）
+            // R3：方形场的读档收尾由线程管理器显式驱动——不依赖 Map.FillComponents 的组件顺序，
+            // 此时 ActiveCore 与各生产者已就绪（02 §6.5「FinalizeInit 的时序」）。
+            CelesIM_AmplifierFieldManager.For(map)?.OnMapLoaded();
             Log.Message("[CelesIM] ThreadNetwork FinalizeInit: " + DebugString());
         }
 

@@ -10,36 +10,37 @@ namespace CelesFeature
     //  · 单位/符号在 C# 预格式化（键内零格式符）；W/× 单位符号非可译文本
     // ════════════════════════════════════════════════════════════════
 
-    // 「当前功率修正」（中枢）：base=电力 props 基础耗电；值=parts 加减乘全链（StatDef.parts）
-    public class CelesIM_StatWorker_ProducerPower : StatWorker
-    {
-        public override bool ShouldShowFor(StatRequest req)
-        {
-            if (stat.alwaysHide || !stat.CanShowWithLoadedMods())
-            {
-                return false;
-            }
-            return req.HasThing && req.Thing.TryGetComp<CelesIM_CompProducerPower>() != null;
-        }
-
-        public override float GetBaseValueFor(StatRequest request)
-        {
-            if (request.HasThing)
-            {
-                CompPowerTrader pc = request.Thing.TryGetComp<CompPowerTrader>();
-                if (pc != null)
-                {
-                    return pc.Props.PowerConsumption;   // 与中枢 def 电力字段单源（不双写）
-                }
-            }
-            return base.GetBaseValueFor(request);
-        }
-
-        public override string GetStatDrawEntryLabel(StatDef stat, float value, ToStringNumberSense numberSense, StatRequest optionalReq, bool finalized = true)
-        {
-            return value.ToString("#####0") + " W";
-        }
-    }
+    // 「当前功率修正」（中枢）：R1 电力解耦后整类停用——base 读电力 props 基础耗电、
+    // 门禁读 CelesIM_CompProducerPower，两者都不再存在。保留源码用于回滚（02 §三点七）。
+    // public class CelesIM_StatWorker_ProducerPower : StatWorker
+    // {
+    //     public override bool ShouldShowFor(StatRequest req)
+    //     {
+    //         if (stat.alwaysHide || !stat.CanShowWithLoadedMods())
+    //         {
+    //             return false;
+    //         }
+    //         return req.HasThing && req.Thing.TryGetComp<CelesIM_CompProducerPower>() != null;
+    //     }
+    //
+    //     public override float GetBaseValueFor(StatRequest request)
+    //     {
+    //         if (request.HasThing)
+    //         {
+    //             CompPowerTrader pc = request.Thing.TryGetComp<CompPowerTrader>();
+    //             if (pc != null)
+    //             {
+    //                 return pc.Props.PowerConsumption;   // 与中枢 def 电力字段单源（不双写）
+    //             }
+    //         }
+    //         return base.GetBaseValueFor(request);
+    //     }
+    //
+    //     public override string GetStatDrawEntryLabel(StatDef stat, float value, ToStringNumberSense numberSense, StatRequest optionalReq, bool finalized = true)
+    //     {
+    //         return value.ToString("#####0") + " W";
+    //     }
+    // }
 
     // 「编译线程产出」（中枢）
     public class CelesIM_StatWorker_ProducerThreadOutput : StatWorker
@@ -104,45 +105,48 @@ namespace CelesFeature
         }
     }
 
-    // 「中枢负载增幅」（设备）：ext.producerPowerOffset（W）或 ext.producerPowerFactor（×）
-    public class CelesIM_StatWorker_DeviceProducerLoad : StatWorker
-    {
-        public override bool ShouldShowFor(StatRequest req)
-        {
-            if (stat.alwaysHide || !stat.CanShowWithLoadedMods() || !req.HasThing)
-            {
-                return false;
-            }
-            CelesIM_AmplifierExt ext = req.Thing.def.GetModExtension<CelesIM_AmplifierExt>();
-            return ext != null && (ext.producerPowerOffset != 0f || ext.producerPowerFactor > 1f);
-        }
-
-        public override float GetValueUnfinalized(StatRequest req, bool applyPostProcess = true)
-        {
-            CelesIM_AmplifierExt ext = req.HasThing ? req.Thing.def.GetModExtension<CelesIM_AmplifierExt>() : null;
-            if (ext == null)
-            {
-                return 0f;
-            }
-            return ext.producerPowerOffset != 0f ? ext.producerPowerOffset : ext.producerPowerFactor;
-        }
-
-        public override string GetStatDrawEntryLabel(StatDef stat, float value, ToStringNumberSense numberSense, StatRequest optionalReq, bool finalized = true)
-        {
-            CelesIM_AmplifierExt ext = optionalReq.HasThing
-                ? optionalReq.Thing.def.GetModExtension<CelesIM_AmplifierExt>()
-                : null;
-            if (ext != null && ext.producerPowerOffset != 0f)
-            {
-                return (ext.producerPowerOffset > 0f ? "+" : "") + ext.producerPowerOffset.ToString("#####0") + " W";
-            }
-            if (ext != null && ext.producerPowerFactor > 1f)
-            {
-                return "×" + ext.producerPowerFactor.ToString("0.#");
-            }
-            return value.ToString("#####0");
-        }
-    }
+    // 「中枢负载增幅」（设备）：R1 电力解耦后整类停用——它读的正是
+    // producerPowerOffset / producerPowerFactor，而这两个字段在本批后变死。
+    // 保留一个显示死字段的 stat，与「电力剥离」自相矛盾（02 §4.3）。
+    // 保留源码用于回滚（02 §三点七）。
+    // public class CelesIM_StatWorker_DeviceProducerLoad : StatWorker
+    // {
+    //     public override bool ShouldShowFor(StatRequest req)
+    //     {
+    //         if (stat.alwaysHide || !stat.CanShowWithLoadedMods() || !req.HasThing)
+    //         {
+    //             return false;
+    //         }
+    //         CelesIM_AmplifierExt ext = req.Thing.def.GetModExtension<CelesIM_AmplifierExt>();
+    //         return ext != null && (ext.producerPowerOffset != 0f || ext.producerPowerFactor > 1f);
+    //     }
+    //
+    //     public override float GetValueUnfinalized(StatRequest req, bool applyPostProcess = true)
+    //     {
+    //         CelesIM_AmplifierExt ext = req.HasThing ? req.Thing.def.GetModExtension<CelesIM_AmplifierExt>() : null;
+    //         if (ext == null)
+    //         {
+    //             return 0f;
+    //         }
+    //         return ext.producerPowerOffset != 0f ? ext.producerPowerOffset : ext.producerPowerFactor;
+    //     }
+    //
+    //     public override string GetStatDrawEntryLabel(StatDef stat, float value, ToStringNumberSense numberSense, StatRequest optionalReq, bool finalized = true)
+    //     {
+    //         CelesIM_AmplifierExt ext = optionalReq.HasThing
+    //             ? optionalReq.Thing.def.GetModExtension<CelesIM_AmplifierExt>()
+    //             : null;
+    //         if (ext != null && ext.producerPowerOffset != 0f)
+    //         {
+    //             return (ext.producerPowerOffset > 0f ? "+" : "") + ext.producerPowerOffset.ToString("#####0") + " W";
+    //         }
+    //         if (ext != null && ext.producerPowerFactor > 1f)
+    //         {
+    //             return "×" + ext.producerPowerFactor.ToString("0.#");
+    //         }
+    //         return value.ToString("#####0");
+    //     }
+    // }
 
     // 「连接数」（设备）：自身 facility props.maxSimultaneous（单一真相源）
     public class CelesIM_StatWorker_DeviceConnCount : StatWorker

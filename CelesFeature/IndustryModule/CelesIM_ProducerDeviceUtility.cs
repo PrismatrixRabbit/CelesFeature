@@ -5,56 +5,39 @@ using Verse;
 namespace CelesFeature
 {
     // ════════════════════════════════════════════════════════════════
-    //  批 7：中枢设备聚合遍历（单源 helper · D45/D46）
-    //  · 枚举 = 直挂活跃设备 + 经活跃协调器托管的一层嵌套设备
-    //    （协调器不可连协调器=白名单天然保证嵌套仅一层，无需防环）
-    //  · 消费方：Producer.ProducerBuffOffset（线程加成）/ StatPart_ProducerPowerOffset
-    //    （电力加减）/ StatPart_ProducerPowerFactor（乘区）——显示与实算同源（显示同步红线）
-    //  · 活跃 = CompFacility.CanBeActive 单门（开关∧断电∧消费者态——ProducerDevice 族）
-    //  · 协调器判据：ext.producerPowerFactor > 1（数值即标记）
+    //  中枢设备聚合遍历（单源 helper · D45/D46）
+    //
+    //  ── IM 修复批次二（R1/R3/R5）后的数据源变更 ──
+    //  R1 剥离电力后，本 helper 的电力出口（TotalPowerOffset / TotalPowerFactor）
+    //  与配套的 StatPart 一并注释；R3 把场地侧从原版设施系统搬到自建链接层后，
+    //  枚举来源由「CompAffectedByFacilities.LinkedFacilitiesListForReading」
+    //  改为「CelesIM_AmplifierFieldManager 的绑定表」；R5 删掉「经协调器托管的一层」
+    //  ——协调器不再托管任何设备，现场只有一层。
+    //
+    //  活跃 = CelesIM_CompAmplifierDevice.CanBeActive 单门（形状∧场生效∧开关∧消费者可工作），
+    //  与设备侧 60t 对账用的是同一判据（CanBeActive 与 ShouldConnect 的分工见 02 §6.6.2）。
+    //
+    //  消费方：Producer.ProducerBuffOffset（线程加成）→ CelesIM_CompThreadProducer.TotalCapacity。
+    //  显示与实算同源（显示同步红线）。
     // ════════════════════════════════════════════════════════════════
     public static class CelesIM_ProducerDeviceUtility
     {
         public static IEnumerable<Thing> ActiveDevicesOf(Thing producer)
         {
-            if (producer == null)
+            if (producer == null || producer.Map == null)
             {
                 yield break;
             }
-            CompAffectedByFacilities affected = producer.TryGetComp<CompAffectedByFacilities>();
-            if (affected == null)
+            CelesIM_AmplifierFieldManager mgr = CelesIM_AmplifierFieldManager.For(producer.Map);
+            if (mgr == null)
             {
                 yield break;
             }
-            List<Thing> direct = affected.LinkedFacilitiesListForReading;
-            for (int i = 0; i < direct.Count; i++)
+            foreach (CelesIM_CompAmplifierDevice device in mgr.ActiveDevicesOf(producer))
             {
-                Thing fac = direct[i];
-                CompFacility facComp = fac.TryGetComp<CompFacility>();
-                if (facComp == null || !facComp.CanBeActive)
+                if (device?.parent != null)
                 {
-                    continue;
-                }
-                yield return fac;
-                CelesIM_AmplifierExt ext = ExtOf(fac);
-                if (ext == null || ext.producerPowerFactor <= 1f)
-                {
-                    continue;   // 非协调器（普通设备——无托管层）
-                }
-                // 协调器：托管设备加成回流（一层）
-                CompAffectedByFacilities nested = fac.TryGetComp<CompAffectedByFacilities>();
-                if (nested == null)
-                {
-                    continue;
-                }
-                List<Thing> hosted = nested.LinkedFacilitiesListForReading;
-                for (int j = 0; j < hosted.Count; j++)
-                {
-                    CompFacility hostedComp = hosted[j].TryGetComp<CompFacility>();
-                    if (hostedComp != null && hostedComp.CanBeActive)
-                    {
-                        yield return hosted[j];
-                    }
+                    yield return device.parent;
                 }
             }
         }
@@ -64,85 +47,7 @@ namespace CelesFeature
             return thing?.def?.GetModExtension<CelesIM_AmplifierExt>();
         }
 
-        // 批 7 P6：中枢调整设备接纳半径（显示用单源）——枢纽设备 def（带 AmpExt 的
-        // producerPowerOffset/Factor/boost）的 facility maxDistance；静态缓存一次，
-        // XML 配置漂移自动跟随；无命中返回 0（调用方不画环）
-        private static float cachedDeviceAcceptRadius = -1f;
-
-        public static float DeviceAcceptRadius
-        {
-            get
-            {
-                if (cachedDeviceAcceptRadius < 0f)
-                {
-                    float radius = 0f;
-                    foreach (ThingDef def in DefDatabase<ThingDef>.AllDefsListForReading)
-                    {
-                        CelesIM_AmplifierExt ext = def.GetModExtension<CelesIM_AmplifierExt>();
-                        if (ext == null
-                            || (ext.producerPowerOffset == 0f && ext.producerPowerFactor <= 1f && ext.boostPerUnit == 0))
-                        {
-                            continue;
-                        }
-                        CelesIM_CompProperties_AmplifierFacility props =
-                            def.GetCompProperties<CelesIM_CompProperties_AmplifierFacility>();
-                        if (props != null && props.maxDistance > radius)
-                        {
-                            radius = props.maxDistance;
-                        }
-                    }
-                    cachedDeviceAcceptRadius = radius;
-                }
-                return cachedDeviceAcceptRadius;
-            }
-        }
-
-        // 电力加减合计（D46 先加：全部活跃设备，含托管）
-        public static float TotalPowerOffset(Thing producer)
-        {
-            float sum = 0f;
-            foreach (Thing device in ActiveDevicesOf(producer))
-            {
-                CelesIM_AmplifierExt ext = ExtOf(device);
-                if (ext != null)
-                {
-                    sum += ext.producerPowerOffset;
-                }
-            }
-            return sum;
-        }
-
-        // 电力乘区连乘（协调器 producerPowerFactor；无协调器=1）
-        public static float TotalPowerFactor(Thing producer)
-        {
-            float product = 1f;
-            foreach (Thing device in ActiveDevicesOf(producer))
-            {
-                CelesIM_AmplifierExt ext = ExtOf(device);
-                if (ext != null && ext.producerPowerFactor > 1f)
-                {
-                    product *= ext.producerPowerFactor;
-                }
-            }
-            return product;
-        }
-
-        // 活跃协调器数（乘区拆分行显示用）
-        public static int ActiveCoordinatorCount(Thing producer)
-        {
-            int count = 0;
-            foreach (Thing device in ActiveDevicesOf(producer))
-            {
-                CelesIM_AmplifierExt ext = ExtOf(device);
-                if (ext != null && ext.producerPowerFactor > 1f)
-                {
-                    count++;
-                }
-            }
-            return count;
-        }
-
-        // 线程加成合计（含托管；Producer.TotalCapacity 消费）
+        // 线程加成合计（Producer.TotalCapacity 消费）
         public static int TotalBoost(Thing producer)
         {
             int sum = 0;

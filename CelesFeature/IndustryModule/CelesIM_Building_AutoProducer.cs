@@ -10,13 +10,15 @@ namespace CelesFeature
     // ════════════════════════════════════════════════════════════════
     //  批 5 二类生产：自动生产建筑（U1 单元 · 2026-09-29，同日修订=音频五件套+CanWork 收编）
     //  · 基类 Building_WorkTableAutonomous 全链直接复用（装料/提取/周期/容器/DEV gizmos）
-    //  · CanWork（F5-2 扩展点）：断电 ∨ 依赖型断连（CannotWorkUnconnected 单点消费——
-    //    值义 1=依赖已封装于 Consumer 属性，勿在本类再散写比较式）→ false
+    //  · CanWork（F5-2 扩展点）：依赖型断连 ∨ 机械体单的机械师资格门 → false
     //    → 基类 Tick 不调 BillTick = 冻结不重置；绝不加第二次 BillTick（V-1 双计疑云规避）
     //  · 音频=培育器模式五件套（母本 Building_MechGestator:105-188）——Biotech 音效
     //    def 全 null 守卫（About 未声明 Biotech 依赖，F5-22：无 DLC=静默降级）
-    //  · U1 不落（按单元生长）：GetGizmos/GetFloatMenuOptions（U4）；ExposeData（零新增）；
-    //    Notify_FormingCompleted 的 byproduct 钩子（U5 在现有覆写的 base 调用后追加）
+    //
+    //  ── IM 修复批次二 · R1 电力解耦（CELES-IM-FIX-02 §四）──
+    //  三档锻炉的 XML 从来没有 CompProperties_Power，GetComp<CompPowerTrader>() 恒为 null，
+    //  因此原先的「断电判据」与「250t 待机电耗分档」都是**从未生效的死代码**，本轮按注释档处理：
+    //  断电分支与电耗块整块注释保留作历史参照（02 §三点七「注释优先」），不删。
     // ════════════════════════════════════════════════════════════════
     [StaticConstructorOnStartup]   // U2 增补：进度条材质静态构造时机（母本 Building_MechGestator:9 同款）
     public class CelesIM_Building_AutoProducer : Building_WorkTableAutonomous
@@ -26,7 +28,9 @@ namespace CelesFeature
         private static Material ForgeBarFilledMat = SolidColorMaterials.SimpleSolidColorMaterial(new Color(0.4f, 0.7f, 1.0f));
 
         private static Material ForgeBarUnfilledMat = SolidColorMaterials.SimpleSolidColorMaterial(new Color(0f, 0f, 0f, 0f));
-        [Unsaved] private CompPowerTrader powerComp;      // 基类 powerComp 为 private（Building_WorkTable.cs:10）——自缓存
+        // R1：断电判据是死代码——本机 XML 无 CompProperties_Power，powerComp 恒为 null。
+        // 字段与两处消费点一并注释（保留可回滚），不再参与任何判定。
+        // [Unsaved] private CompPowerTrader powerComp;      // 基类 powerComp 为 private（Building_WorkTable.cs:10）——自缓存
         [Unsaved] private CelesIM_CompThreadConsumer threadComp;
         [Unsaved] private Sustainer workingSound;         // Forming 周期环境音（母本 :14 同位）
         [Unsaved] private Mote workingMote;               // 锻造流光（裂解扫描仪附着式 mote，Mote_Visual 基类同款）
@@ -35,25 +39,48 @@ namespace CelesFeature
         public override void SpawnSetup(Map map, bool respawningAfterLoad)
         {
             base.SpawnSetup(map, respawningAfterLoad);
-            powerComp = GetComp<CompPowerTrader>();
+            // R1：断电死代码——powerComp 不再取用
+            // powerComp = GetComp<CompPowerTrader>();
             threadComp = GetComp<CelesIM_CompThreadConsumer>();
             glowComp = GetComp<CelesIM_CompForgeGlow>();
+            // S2/S3：登记进跨地图在制视图（建筑 → ActiveBill 派生，生命周期天然闭合）
+            CelesIM_AutoProducerRegistry.Register(this);
+            // 读档：账务状态（绑定/在制）已随档恢复，此处按统一仲裁重算一次，
+            // 避免「读档后超预算单继续推进」（S3 验收：读档无重复计算、无错误放行）
+            if (respawningAfterLoad && ActiveBill is CelesIM_Bill_AutoProducer bill && bill.BoundPawn != null)
+            {
+                CelesIM_BandwidthUtility.RecheckFor(bill.BoundPawn);
+            }
+        }
+
+        // 拆除/换图：先放掉在制占用再注销（S3 验收：拆除在制建筑后占用归零、不残留）。
+        // 用 Thing 级 DeSpawn（Destroy 内经 DeSpawn(mode) 走到这里）——面板与销毁两条路径共用同一清理点。
+        public override void DeSpawn(DestroyMode mode = DestroyMode.Vanish)
+        {
+            CelesIM_AutoProducerRegistry.Unregister(this);
+            if (ActiveBill is CelesIM_Bill_AutoProducer bill && bill.BoundPawn != null)
+            {
+                CelesIM_BandwidthUtility.RecheckFor(bill.BoundPawn);
+            }
+            base.DeSpawn(mode);
         }
 
         public override bool CanWork()
         {
-            if (powerComp != null && !powerComp.PowerOn)
-            {
-                return false;   // 断电（本机）——与 Building_WorkTable.CurrentlyUsableForBills :92 同语义
-            }
+            // R1：断电判据是死代码——本机 XML 无 CompProperties_Power，powerComp 恒为 null，此分支从未生效
+            // if (powerComp != null && !powerComp.PowerOn)
+            // {
+            //     return false;   // 断电（本机）——与 Building_WorkTable.CurrentlyUsableForBills :92 同语义
+            // }
             if (threadComp != null && threadComp.CannotWorkUnconnected)
             {
                 return false;   // 依赖型断连——与 bill 双闸 patch 同一单点（Consumer 属性，值义 1=依赖）
             }
-            // U2 增补（D31）：绑定者死亡=冻结（原版 BoundPawnStateAllowsForming :56-66 意图同款；
-            // 落 CanWork 单闸=与断电/断连同构的统一冻结语言[计时停+流光停+电力回落+音停]——
-            // 偏离原版细节[电仍满载/音仍响]已报备。解冻出口=删单[Reset 清绑定+原料弹出]）
-            if (activeBill is CelesIM_Bill_AutoProducer bill && bill.BindingBroken)
+            // S1：机械体单的机械师资格硬门（原版 BoundPawnStateAllowsForming :56-66 的**意图语义**——
+            // 失效即停；原版因 Building_MechGestator 重复推进缺陷实际只降为半速，本模块按意图实现）。
+            // 落 CanWork 单闸 = 与断连同构的统一冻结语言（计时停+流光停+音停）；
+            // 覆盖面：绑定为空 / 死亡 / Suspended / 失去 mechlink。见 CelesIM_BandwidthUtility。
+            if (activeBill is CelesIM_Bill_AutoProducer activeAutoBill && activeAutoBill.OperatorGateBlocked)
             {
                 return false;
             }
@@ -61,7 +88,7 @@ namespace CelesFeature
         }
 
         // 容器内 Pawn 先销毁再弹出（母本 Building_MechGestator.cs:124-135——「消失非击杀」；
-        // b 模型半成品/产物 Pawn 的拆毁与 bill 删除语义。U1 无 Pawn 产物，前置就位）
+        // b 模型半成品/产物 Pawn 的拆毁与 bill 删除语义）
         public override void EjectContents()
         {
             for (int i = innerContainer.Count - 1; i >= 0; i--)
@@ -127,16 +154,16 @@ namespace CelesFeature
         protected override void Tick()
         {
             base.Tick();   // 基类内已门控 BillTick——绝不二次调用（V-1）
-            // ── Q2 待机电力分档（母本 :168-176，值参考母本：满载=basePowerConsumption/idle=50）──
+            // ── R1：Q2 待机电力分档整块注释（死代码——本机无 CompProperties_Power）──
             // 条件含 CanWork()=冻结回落待机（母本无断连概念，此处为 D7 对齐的有意偏离，已报备）
-            if (this.IsHashIntervalTick(250) && powerComp != null)
-            {
-                powerComp.PowerOutput = (activeBill != null && activeBill.State == FormingState.Forming && CanWork())
-                    ? -powerComp.Props.PowerConsumption    // 锻造中=满载
-                    : -powerComp.Props.idlePowerDraw;      // 待机（装料/间期/待取/冻结）
-            }
+            // if (this.IsHashIntervalTick(250) && powerComp != null)
+            // {
+            //     powerComp.PowerOutput = (activeBill != null && activeBill.State == FormingState.Forming && CanWork())
+            //         ? -powerComp.Props.PowerConsumption    // 锻造中=满载
+            //         : -powerComp.Props.idlePowerDraw;      // 待机（装料/间期/待取/冻结）
+            // }
             // ── 锻造周期环境音：sustainer 逐 tick 维持（母本 :177-188）。
-            //    门控偏离报备：母本 PoweredOn → 我方 CanWork()（统一覆盖断电+断连=冻结静音，D7 语义对齐）
+            //    门控偏离报备：母本 PoweredOn → 我方 CanWork()（统一覆盖断连+机械师资格冻结）
             if (activeBill != null && activeBill.State != FormingState.Gathering && CanWork())
             {
                 if (workingSound == null || workingSound.Ended)

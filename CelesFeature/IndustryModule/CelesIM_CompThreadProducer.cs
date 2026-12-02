@@ -50,18 +50,17 @@ namespace CelesFeature
         public int TotalCapacity =>
             (isShutdownByInterference || faultActive) ? 0 : Mathf.Max(0, Props.baseThreadsProduce + capacityOffset + devCapacityOffset + ProducerBuffOffset);
 
-        // 批 6 B（D41 Producer Effect）：中枢增幅器产出增益——无状态现算（读确认链接零遍历，
-        // 免订阅/退订/存档一致性；capacityOffset 系持久字段留给 DEV）。不走 stat（中枢产出非
-        // stat 化）——计入 TotalCapacity 后中枢 Inspect 产出行/Gizmo 方格/负载率/过载链全部
-        // 自动直显（用户修正②）。断电增幅器由原版 CompFacility.CanBeActive 判失活（挂
-        // PowerTrader 断电即 false）——「仅耗电」语义；纯 facility 直连（不经中继——修正①）。
+        // 批 6 B（D41 Producer Effect）：中枢增幅器产出增益——无状态现算（免订阅/退订/存档一致性；
+        // capacityOffset 系持久字段留给 DEV）。不走 stat（中枢产出非 stat 化）——计入 TotalCapacity 后
+        // 中枢 Inspect 产出行/Gizmo 方格/负载率/过载链全部自动直显（用户修正②）。
         // 重算时机：无缓存依赖（TotalCapacity 每查现算）。
         private int ProducerBuffOffset
         {
             get
             {
-                // 批 7（D45）：改经聚合 helper——直挂 + 协调器托管一层（扩容枢纽加成回流）。
-                // 活跃门/嵌套遍历单源化（CelesIM_ProducerDeviceUtility），电力链同用此源。
+                // 批 7（D45）：改经聚合 helper；R3 起该 helper 的数据源是自建链接层
+                //（CelesIM_AmplifierFieldManager），不再走原版设施列表。
+                // 活跃门单源化：CelesIM_CompAmplifierDevice.CanBeActive（形状 ∧ 场生效 ∧ 开关 ∧ 消费者可工作）。
                 return CelesIM_ProducerDeviceUtility.TotalBoost(parent);
             }
         }

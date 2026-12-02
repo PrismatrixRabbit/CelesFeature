@@ -17,8 +17,16 @@ namespace CelesFeature
     //  · 实例化布线：CelesIM_Patch_BillUtility（MakeNewBill postfix+启动期注册表）——
     //    原版工厂无 XML 通道（BillUtility.cs:36-55 硬编码决策树）
     //  · 显式无参构造必须（Clone 走 Activator.CreateInstance(GetType())，Bill.cs:462）
-    //  · cycles 语义：配方省略 gestationCycles（=0）= 单周期（1>=0 首周期即完成）——
-    //    布线补丁失效时自然降级为裸 Bill_Autonomous（可用，仅失增强，裁决 R3）
+    //  · cycles 语义：配方省略 gestationCycles（=0）= 单周期（1>=0 首周期即完成）
+    //
+    //  ── IM 修复批次一（CELES-IM-FIX-01）改造摘要 ──
+    //  S1：机械体单（ProducesPawn）不论 bindOperator 原值，都与首位开工机械师独占绑定；
+    //      开始/续工/取出三时点共用同一资格判据（CelesIM_BandwidthUtility.CanStartAsMechanitor
+    //      / HasMechanitorQualification）；死亡、Suspended、失链硬冻结并保留进度与绑定。
+    //      普通物品配方不套用机械师门。
+    //  S2/S3：带宽不再自算余量，改走 CelesIM_BandwidthUtility 的「原版单 ∪ IM 单」合并位置仲裁；
+    //      共享 Bill.suspended 承载带宽挂起；另有独立的 bandwidthHold 防「玩家手动解除暂停后
+    //      超预算单继续推进」。原 BindingBroken 软门作为工作判据已废弃。
     // ════════════════════════════════════════════════════════════════
     public class CelesIM_Bill_AutoProducer : Bill_Autonomous
     {
@@ -56,6 +64,12 @@ namespace CelesFeature
         // PawnGenerationRequest 具名传参（母本位置参数冗余值=构造器默认可省，PawnGenerationRequest.cs:151）：
         // developmentalStages 默认 Adult 须显式覆盖 Newborn（机械体新生儿）；allowDowned 默认 false 须显式 true（母本同）。
         // 未命中判别器 → null（a 模型：提取时 MakeRecipeProducts 现做，原路径不动）。
+        //
+        // S2 的 C1 交接点（恰好计费一次）：
+        //   调用本方法时 BillTick 已把 state 置为 Formed，因此在制口径（State != Formed）此刻
+        //   已经让位；产物 Pawn 经下面的监督关系进入 UsedBandwidthFromSubjects 口径。
+        //   两段同处一个同步调用链，中间没有可观察的重入窗口，因此不存在漏计/双计；
+        //   若未来有人把监督关系改成延迟建立，必须回到这里重新评估交接顺序。
         public override Thing CreateProducts()
         {
             if (!ProducesPawn(recipe))
@@ -72,15 +86,20 @@ namespace CelesFeature
             return pawn;
         }
 
-        // ═══ U2 增补（2026-10-02）：操作者绑定（D31 裁决——原版 Bill_Mech 绑定体验同款，玩家零学习成本）═══
-        // 开关=配方 ext CelesIM_PawnProductExt.bindOperator（仅 Pawn 产物配方生效）；Cleaner 对照轨不挂=全链关。
-        // 消费点五处：Notify_DoBillStarted 绑定/PawnAllowedToStartAnew 拒绝+灰显/Reset 复位（红线 2 单点）/
-        // Building.CanWork 死亡冻结（BindingBroken）/AppendInspectionData Preparing 提示行。
-        // ⚠ 原版 CanBeUsedNowBy（Building_MechGestator:95-102）系全库零消费死槽——独占真身=此处拒绝检查。
-
+        // ═══ U2 增补（2026-10-02）：操作者绑定 ═══
+        // 消费点：Notify_DoBillStarted 绑定 / PawnAllowedToStartAnew 拒绝+灰显 / Reset 复位 /
+        // Building.CanWork 资格冻结 / AppendInspectionData 提示行。
+        // S1 起：机械体单**恒绑**（不再受 bindOperator 开关支配），开关降为历史配置字段。
         private Pawn boundPawn;   // 绑定操作者（母本 Bill_Mech.boundPawn 同位 :12/Scribe :182）
 
         public Pawn BoundPawn => boundPawn;
+
+        // S3：单序键。原版 StartedTick = Bill_Autonomous.startedTick，随每次进入开始/续工 job 更新，
+        // **不是首次开工时间**；合并仲裁（CelesIM_BandwidthUtility）按它与原版同 tick 排序。
+        public int StartedTick => startedTick;
+
+        // S3：与 Bill_ProductionMech.BandwidthCost 同式（同一取价函数）
+        public float BandwidthCost => CelesIM_BandwidthUtility.CostOf(this);
 
         // ═══ 批 6 D36：星铃调频（2026-10-03）═══
         // 操作 pawn=星铃 race → 本订单尘构机效率 ×1.2（bill 生命周期内有效，取出/终止即 Reset 消失）。
@@ -92,22 +111,51 @@ namespace CelesFeature
 
         public bool CelestiaSyncActive => celestiaSync;   // StatPart_CelestiaSync 消费（经建筑 ActiveBill）
 
-        // 绑定开关解析（last-wins 同 FormingGraphicExt 模式；判别器双闸=仅 b 模型可绑）
-        private bool BindOperatorEnabled => ProducesPawn(recipe)
-            && recipe.modExtensions?.OfType<CelesIM_PawnProductExt>().LastOrDefault()?.bindOperator == true;
+        // ═══ S1 · 机械师资格与独占绑定 ═══
 
-        // 绑定开启且绑定者已死=冻结信号（Building.CanWork 消费——与断电/断连冻结同构 D7 语言；
-        // 原版意图 BoundPawnStateAllowsForming :56-66 同款。偏离报备：原版电仍满载/音仍响，我方统一全冻结）
-        public bool BindingBroken => BindOperatorEnabled && boundPawn != null && boundPawn.Dead;
+        // 「本单是否机械体单」——S1 全部门只对机械体单生效（普通物品配方零扰动）
+        public bool IsMechBill => ProducesPawn(recipe);
 
-        // 母本 :125-132 同款：谁来做就绑谁——**恒绑**（D34 修订 10-02：去 BindOperatorEnabled 条件；
-        // boundPawn=操作者记录，CreateProducts 的 Overseer 绑定依赖它——两配方 mech 产出都必须有
-        // 监督者，否则 race def 的 OverseerSubject comp 启动野化倒计时）。mechanitorOnlyRecipe 保证
-        // 做单者必为机械师 → 绑定者必为机械师。bindOperator 开关收窄为三消费：独占拒绝/死亡冻结/
-        // Inspect 名字行（Cleaner=绑而不独占不冻结不显示行）
+        // 续工/取出判据（硬门）：绑定者存在、未死、未 Suspended、仍持 mechlink。
+        // 注意这是**独立工作条件**，不写进共享 Bill.suspended —— 带宽重算不得清除它（S1 边界）。
+        public bool OperatorGateBlocked
+        {
+            get
+            {
+                if (!IsMechBill)
+                {
+                    return false;
+                }
+                return !CelesIM_BandwidthUtility.HasMechanitorQualification(boundPawn);
+            }
+        }
+
+        // 开工准入判据（沿用原版 MechanitorUtility.IsMechanitor 资格判定）
+        public static bool CanStartMechBill(Pawn p)
+        {
+            return CelesIM_BandwidthUtility.CanStartAsMechanitor(p);
+        }
+
+        // S3：带宽挂起结果缓存（随档）。存在的唯一理由——玩家手动解除 suspended 时，
+        // 超预算单仍不得推进（01 §6.2「容量不足时玩家解除暂停也不得使超预算单推进」）。
+        // 由 CelesIM_Patch_CheckAvailableBandwidthForBills 在每次原版重算时同步刷新。
+        private bool bandwidthHold;
+
+        public int FormingCyclesDone => cyclesDone;
+
+        // 原版重算入口写回（单点）——共享 suspended 承载带宽挂起，bandwidthHold 承载「不得推进」
+        public void Notify_BandwidthRecomputed(bool hasBandwidth)
+        {
+            suspended = !hasBandwidth;
+            bandwidthHold = !hasBandwidth;
+        }
+
+        // 母本 :125-132 同款：谁来做就绑谁——**恒绑**（机械体单无条件独占首位开工机械师）。
+        // S1 修订：绑定不再受 bindOperator 支配；开工人必须是合格机械师（由 PawnAllowedToStartAnew
+        // 在 job 创建时已经拦下，此处不再重复判据）。绑定期间他人不能接手（见 PawnAllowedToStartAnew）。
         public override void Notify_DoBillStarted(Pawn billDoer)
         {
-            base.Notify_DoBillStarted(billDoer);
+            base.Notify_DoBillStarted(billDoer);   // 含 startedTick 更新（Bill_Autonomous:78）
             if (boundPawn != billDoer)
             {
                 boundPawn = billDoer;
@@ -117,35 +165,19 @@ namespace CelesFeature
             {
                 celestiaSync = true;
             }
+            // 开工即改变在制集合 → 让原版走一次统一重算（位置仲裁可能因此挤掉后续单）
+            if (IsMechBill)
+            {
+                CelesIM_BandwidthUtility.RecheckFor(boundPawn);
+            }
         }
 
-        // ═══ U2 修订（D32，2026-10-02）：带宽检查——机械师限定全链补齐 ═══
-        // 自算等价 Pawn_MechanitorTracker.HasBandwidthForBill（:376-398）——其参数强类型 Bill_Mech，
-        // 我方非其子类不可传 this，按原版公式：已占用+原版活跃 mech 单累计+本单成本 ≤ 总带宽
-        // （三个 tracker 成员均 public：UsedBandwidthFromSubjects:55/ActiveMechBills:75/TotalBandwidth:71；
-        // 成本口径=Bill_ProductionMech.BandwidthCost 同源 GetStatValueAbstract）。
-        // 偏离报备：我方多张 b 单并存时各单独立判定（原版活跃单互算——我方单不入 ActiveMechBills 清单）
-        private static bool HasBandwidthFor(Pawn worker, RecipeDef recipe)
-        {
-            if (worker?.mechanitor == null)
-            {
-                return true;   // 无 mechanitor 体系（非 Biotech/非机械师）不拦——上游已有机械师门槛
-            }
-            float cost = recipe.ProducedThingDef.GetStatValueAbstract(StatDefOf.BandwidthCost);
-            float used = worker.mechanitor.UsedBandwidthFromSubjects;
-            List<Bill_Mech> activeBills = worker.mechanitor.ActiveMechBills;
-            for (int i = 0; i < activeBills.Count; i++)
-            {
-                used += activeBills[i].BandwidthCost;
-            }
-            return used + cost <= worker.mechanitor.TotalBandwidth;
-        }
-
-        // 母本 Bill_Mech.ShouldDoNow（:92-99）同构：绑定者带宽不足→拒做（bill 不进工作分配）
+        // 母本 Bill_Mech.ShouldDoNow（:92-99）同构：绑定者带宽不足 → 拒做（bill 不进工作分配）。
+        // S1 起不再以 bindOperator 为条件；判据换成与原版共享的合并位置仲裁（S3）。
         public override bool ShouldDoNow()
         {
-            if (ModsConfig.BiotechActive && BindOperatorEnabled && boundPawn != null
-                && !HasBandwidthFor(boundPawn, recipe))
+            if (IsMechBill && boundPawn?.mechanitor != null
+                && !CelesIM_BandwidthUtility.HasBandwidthForBill(boundPawn, this))
             {
                 JobFailReason.Is("CelesIM_Keyed_NotEnoughBandwidth".Translate());
                 return false;
@@ -153,21 +185,46 @@ namespace CelesFeature
             return base.ShouldDoNow();
         }
 
-        // 母本 :103-115 同构（剥 mechanitor 检查——由 mechanitorOnlyRecipe 经 base 链 Bill.cs:266
-        // 原版代码免费提供「非机械师」拦截+灰显，原版键内嵌不可自建键化）：
-        // 绑定≠p → 灰显带名；候选者带宽不足 → 灰显（JobFailReason 链免费）
+        // 母本 Bill_Mech.PawnAllowedToStartAnew（:103-115）同构，三闸顺序对齐：
+        //   ① base（含原版 mechanitorOnlyRecipe / 工人限制——注意它对 pawnRestriction 提前返回，
+        //      因此下面的资格闸不能省：指定工人不能绕过）
+        //   ② 独占绑定 + 机械师资格：未绑定＝新单，要求原版 IsMechanitor（玩家阵营 + 有 mechlink）；
+        //      已绑定＝续工/取出，只要求「绑定者仍持资格」（死亡 / Suspended / 失链冻结，
+        //      而征召、被俘、远行、倒地不冻结——01 §4.6.1 矩阵）。两者刻意不同源：
+        //      被俘会经 PawnComponentsUtility 摘掉 tracker 并失去玩家阵营，若把 IsMechanitor
+        //      也用在续工上，就会与「被俘不冻结」的裁决冲突。
+        //   ③ 带宽：走原版共享的位置仲裁（不依赖 bindOperator）
+        // 「取出」也走本方法（WorkGiver_DoBill:194 对 Formed 单同样先过 ShouldDoNow + 本闸），
+        // 因此非绑定者/失去资格者无法取出成品——三个时点共用同一判据。
         public override bool PawnAllowedToStartAnew(Pawn p)
         {
             if (!base.PawnAllowedToStartAnew(p))
             {
                 return false;
             }
-            if (BindOperatorEnabled && boundPawn != null && boundPawn != p)
+            if (!IsMechBill)
+            {
+                return true;   // 普通物品配方：不套用机械师独占或机械师资格门
+            }
+            if (boundPawn == null)
+            {
+                if (!CanStartMechBill(p))
+                {
+                    JobFailReason.Is("CelesIM_Keyed_NotAMechanitor".Translate());
+                    return false;
+                }
+            }
+            else if (boundPawn != p)
             {
                 JobFailReason.Is("CelesIM_Keyed_AlreadyAssigned".Translate(boundPawn.LabelShort));
                 return false;
             }
-            if (ModsConfig.BiotechActive && BindOperatorEnabled && !HasBandwidthFor(p, recipe))
+            else if (!CelesIM_BandwidthUtility.HasMechanitorQualification(p))
+            {
+                JobFailReason.Is("CelesIM_Keyed_NotAMechanitor".Translate());
+                return false;
+            }
+            if (!CelesIM_BandwidthUtility.HasBandwidthForBill(p, this))
             {
                 JobFailReason.Is("CelesIM_Keyed_NotEnoughBandwidth".Translate());
                 return false;
@@ -184,9 +241,10 @@ namespace CelesFeature
         }
 
         // 母本 :147-168 逐行抄改（乘数换源：绑定者 stat → 建筑 stat）
+        // S3 追加：除共享 suspended 外，bandwidthHold 也拦推进——玩家手动解除暂停不能绕过统一仲裁。
         public override void BillTick()
         {
-            if (suspended || state != FormingState.Forming)
+            if (suspended || bandwidthHold || state != FormingState.Forming)
             {
                 return;
             }
@@ -198,6 +256,11 @@ namespace CelesFeature
                 {
                     state = FormingState.Formed;
                     Producer.Notify_FormingCompleted();
+                    // 成型后本单退出在制口径（产物改由 UsedBandwidthFromSubjects 计），需要一次重算
+                    if (IsMechBill)
+                    {
+                        CelesIM_BandwidthUtility.RecheckFor(boundPawn);
+                    }
                 }
                 else
                 {
@@ -207,27 +270,29 @@ namespace CelesFeature
             }
         }
 
-        // 母本 :133-138 同位抄改（去 boundPawn 行——我方无绑定者）：
-        // 迭代复位单点（Notify_IterationCompleted/Destroy/EjectContents 三入口共用）——
-        // 漏抄此件 = cyclesDone 跨迭代存活（剩余周期逐轮递减；多周期配方第二次生产一步完成=U2 阻断）
-        // U2 增补：连绑定位一并清（母本 Reset boundPawn=null 同款——新一轮重新绑首个操作者）
+        // 母本 :133-138 同位抄改：迭代复位单点（Notify_IterationCompleted/Destroy/EjectContents 三入口共用）
+        // S1：绑定位一并清（母本 Reset boundPawn=null 同款——新一轮重新绑首个开工机械师）；
+        //     清绑定前后都要让原版重算一次带宽（释放本单在制占用）。
         public override void Reset()
         {
+            Pawn previous = boundPawn;
             base.Reset();
             cyclesDone = 0;
             boundPawn = null;
             celestiaSync = false;   // D36：订单取出（Notify_IterationCompleted→Reset）/终止→乘数消失
+            bandwidthHold = false;
+            if (previous != null && IsMechBill)
+            {
+                CelesIM_BandwidthUtility.RecheckFor(previous);
+            }
         }
 
-        // ═══ U2 修订（D32）：按母本 Bill_ProductionMech.AppendInspectionData（:29-51）结构重构 ═══
-        // 原版结构=状态行在前（产物名行每态有）+周期行殿后（Bill_Mech :170-177 base 位）——
-        // U2 首版把提示行插在周期行后+漏产物名行（用户验证捕获，根因=抄改母本无逐行清单）。
+        // 母本 Bill_ProductionMech.AppendInspectionData（:29-51）结构；S1 起提示行不再受 bindOperator 支配。
         // 行结构（全自建键+D27 锻造术语）：
         //   Gathering：装料计数（基类，共用不变）
         //   Preparing（仅多周期 b 配方可达）：「正在锻造{产物}」+绑定提示行+周期两行
-        //   Forming：b 配方加「正在锻造{产物}」行（a 保持现状=零回归，该行原版为 mech 配方专属）+周期两行
-        //   Formed：b 绑定有效=「已锻造{产物}（需要{绑定者}来完成）」（原版 GestatedMech :44-47 同构），
-        //           否则 Finished（a/未绑定）
+        //   Forming：b 配方加「正在锻造{产物}」行（a 保持现状=零回归）
+        //   Formed：b 绑定有效=「已锻造{产物}（需要{绑定者}来完成）」，否则 Finished
         public override void AppendInspectionData(StringBuilder sb)
         {
             if (State == FormingState.Gathering)
@@ -237,9 +302,16 @@ namespace CelesFeature
             else if (State == FormingState.Preparing)
             {
                 sb.AppendLine("CelesIM_Keyed_Forging".Translate(recipe.ProducedThingDef.LabelCap));
-                if (BindOperatorEnabled && boundPawn != null)
+                if (IsMechBill)
                 {
-                    sb.AppendLine("CelesIM_Keyed_NeedsOperatorToContinue".Translate(boundPawn.LabelShort));
+                    if (boundPawn != null)
+                    {
+                        sb.AppendLine("CelesIM_Keyed_NeedsOperatorToContinue".Translate(boundPawn.LabelShort));
+                    }
+                    else
+                    {
+                        sb.AppendLine("CelesIM_Keyed_NeedsOperationToContinue".Translate());
+                    }
                 }
                 else
                 {
@@ -249,7 +321,7 @@ namespace CelesFeature
             }
             else if (State == FormingState.Forming)
             {
-                if (ProducesPawn(recipe))
+                if (IsMechBill)
                 {
                     sb.AppendLine("CelesIM_Keyed_Forging".Translate(recipe.ProducedThingDef.LabelCap));
                 }
@@ -257,7 +329,7 @@ namespace CelesFeature
             }
             else if (State == FormingState.Formed)
             {
-                if (BindOperatorEnabled && boundPawn != null)
+                if (IsMechBill && boundPawn != null)
                 {
                     sb.AppendLine("CelesIM_Keyed_ForgedMech".Translate(
                         recipe.ProducedThingDef.LabelCap, boundPawn.LabelShort));
@@ -285,12 +357,14 @@ namespace CelesFeature
             Scribe_Values.Look(ref cyclesDone, "cyclesDone", 0);
             Scribe_References.Look(ref boundPawn, "boundPawn");   // 母本 :182 同款
             Scribe_Values.Look(ref celestiaSync, "celestiaSync", false);   // D36：存档保持
+            Scribe_Values.Look(ref bandwidthHold, "bandwidthHold", false);  // S3：带宽挂起随档（防手动解暂停绕过）
         }
     }
 
     // ═══ U2 增补：Pawn 产物配方行为开关（2026-10-02，D31）═══
-    // 独立于视觉 ext（FormingGraphicExt）——视觉/行为分域不混载；last-wins 解析同模式。
-    // 当前单字段：操作者绑定全链总开关（挂单弹窗/绑定/拒绝灰显/死亡冻结）
+    // **S1 起降级为历史配置字段**：机械体单的独占绑定、资格门与失链冻结已改为无条件行为，
+    // 不再读取本字段（XML 侧亦无任何 def 携带它）。类型保留仅为止损——删除会让任何仍写着
+    // <li Class="CelesFeature.CelesIM_PawnProductExt"> 的外部补丁在加载期报类找不到。
     public class CelesIM_PawnProductExt : DefModExtension
     {
         public bool bindOperator = false;

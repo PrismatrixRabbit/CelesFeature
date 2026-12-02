@@ -1,3 +1,15 @@
+// ═══════════════════════════════════════════════════════════════════════════════
+//  R1 · 电力解耦 —— 本文件整体停用（CELES-IM-FIX-02 §4.3 引用表）
+//
+//  停用理由：两个 StatPart 的 Valid() 谓词都直接 TryGetComp<CelesIM_CompProducerPower>()，
+//  该类已整类停用（见 CelesIM_CompProducerPower.cs）。「留着无害」只在运行期成立，
+//  编译期不成立——不停用即 CS0246。
+//  配套的 Stats_Building.xml「Celes_ProducerPowerAdjust」StatDef 与其两行 parts 同批停用。
+//
+//  保留源码用于回滚，不删除（02 §三点七「注释优先」）。
+//  ═══════════════════════════════════════════════════════════════════════════════
+#if false
+
 using System.Collections.Generic;
 using System.Text;
 using RimWorld;
@@ -112,3 +124,5 @@ namespace CelesFeature
         }
     }
 }
+
+#endif

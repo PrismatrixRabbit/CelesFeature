@@ -6,13 +6,22 @@ namespace CelesFeature
 {
     // ════════════════════════════════════════════════════════════════
     // 批 6：增幅器 facility 族（2026-10-03 · 审计批准版）
-    // 连接上限两轴（用户修正：BCAD 四类增幅器均需 XML 可配）：
-    //   轴 1「最大连接数」（受影响侧：同一目标最多链 N 个本 def 设施）= 原版 maxSimultaneous
-    //        直接复用（CompProperties_Facility.cs:13；受影响侧计数截断 :377-385，近者优先劣者顶替）
-    //   轴 2「最大可连接对象」（设施侧：每台设施最多服务 N 个目标）= 原版无此字段
-    //        （两侧 Props 字段面全量实证）→ 本族自建：maxLinkedTargets + CanLink 覆写
-    //        （挂点=CompFacility.CanLink virtual :109，受影响侧两处过滤 :47/:373 均走它；
-    //        链接由受影响侧发起、同 tick 顺序扫描非并发，建立时过滤即充分）
+    //
+    // ── IM 修复批次二后的定位（CELES-IM-FIX-02 §6.4）──
+    // 场地侧（增幅器 / 协调器 / 平衡器）已**不再挂载**本族：
+    //   · 增幅器的绑定/接入/开关改由 CelesIM_CompAmplifierDevice 表达（R3）
+    //   · 协调器改由 CelesIM_CompAmplifierField 表达（R3/R5）
+    // 本类的现役消费者只剩**锻炉侧**，也是它必须保留的原因：
+    //   · Celes_NanoForgeCabinet 显式 compClass = CelesIM_CompFacility_Threaded
+    //   · Celes_Overclocker 不写 compClass，走 props 默认值 = CelesIM_CompFacility_Amplifier
+    // 删任何一个都会让锻炉侧在加载期报「类找不到」——与「保留锻炉侧」直接冲突。
+    //
+    // 连接上限两轴（原注释保留）：
+    //   轴 1「最大连接数」= 原版 maxSimultaneous（受影响侧计数截断）
+    //   轴 2「最大可连接对象」= 本族自建 maxLinkedTargets + CanLink 覆写
+    //   R2 只改「上限」语义的归属：场地侧不再有数量上限（由场地面积约束），
+    //   协调器上限改由塔的 CelesIM_CompProperties_AmplifierField.maxCoordinator 表达；
+    //   锻炉侧的 maxSimultaneous（Cabinet 6 / Overclocker 1）保持原样。
     // ════════════════════════════════════════════════════════════════
     public class CelesIM_CompProperties_AmplifierFacility : CompProperties_Facility
     {
@@ -38,7 +47,7 @@ namespace CelesFeature
             return AmpProps.maxLinkedTargets < 0 || LinkedBuildings.Count < AmpProps.maxLinkedTargets;
         }
 
-        // ── 批 7 P2：设备连接状态行（族基一体——7 族设备共用；复用线程网络同款键）──
+        // ── 批 7 P2：设备连接状态行（族基一体——锻炉侧设施共用；复用线程网络同款键）──
         // 形态：未连接 / 已连接: {目标} / 已连接: {N} 台（多目标 A 柜）；链接在但 !CanBeActive → 「（无效）」
         public override string CompInspectStringExtra()
         {
@@ -67,6 +76,11 @@ namespace CelesFeature
         // 消费者按线程网络自行接入、与设施链接互不知情 → 未连/失效仍占线程。本同步令
         // 「占用 ⟺ 生效路线在」：路线死→归还线程；路线活∧开关开→重接（TryConnect 自带手动开关守卫）。
         // 无循环依赖：路线活性读对端（中枢在线/协调器活性链），不读自身消费者。
+        //
+        // R1/R3：power 联动已剥离——原 RefreshLinkedProducerPower() 的调用点随
+        // CelesIM_CompProducerPower 整类注释一并移除（见 02 §4.3 引用表）。
+        // R3：`this as CelesIM_CompFacility_ProducerDevice` 的开关分支随该类停用而移除；
+        // 现役只剩锻炉侧设施（Cabinet/Overclocker），无自带开关。
         public override void CompTick()
         {
             base.CompTick();
@@ -79,7 +93,6 @@ namespace CelesFeature
             {
                 return;
             }
-            bool before = CanBeActive;
             bool shouldConsume = RouteLiveAndLinked();
             if (shouldConsume && !consumer.IsConnected)
             {
@@ -89,21 +102,12 @@ namespace CelesFeature
             {
                 consumer.Disconnect();
             }
-            if (before != CanBeActive)
-            {
-                RefreshLinkedProducerPower();
-            }
         }
 
-        // 生效路线：有链接 ∧（中枢设备时）开关开 ∧ 任一路线活
+        // 生效路线：有链接 ∧ 任一路线活
         private bool RouteLiveAndLinked()
         {
             if (LinkedBuildings.Count == 0)
-            {
-                return false;
-            }
-            CelesIM_CompFacility_ProducerDevice device = this as CelesIM_CompFacility_ProducerDevice;
-            if (device != null && !device.SwitchOn)
             {
                 return false;
             }
@@ -128,7 +132,7 @@ namespace CelesFeature
             CompFacility route = target.TryGetComp<CompFacility>();
             if (route != null)
             {
-                // 协调器（被视作中枢）：自身活性（开关/断电）∧ 其直连中枢在线
+                // 协调器（被视作中枢）：自身活性（断电）∧ 其直连中枢在线
                 if (!route.CanBeActive)
                 {
                     return false;
@@ -147,44 +151,12 @@ namespace CelesFeature
             return true;   // 终端侧目标（A 柜/D 链终端）：无在线概念
         }
 
-        // 关/开后即时刷新直连中枢耗电显示（挂协调器时经其上一层直达中枢；自 ProducerDevice 上移共用）
-        public void RefreshLinkedProducerPower()
-        {
-            for (int i = 0; i < LinkedBuildings.Count; i++)
-            {
-                Thing linked = LinkedBuildings[i];
-                CelesIM_CompProducerPower producerPower = linked.TryGetComp<CelesIM_CompProducerPower>();
-                if (producerPower != null)
-                {
-                    producerPower.WritePower();
-                    continue;
-                }
-                CompFacility up = linked.TryGetComp<CompFacility>();
-                if (up == null)
-                {
-                    continue;
-                }
-                for (int j = 0; j < up.LinkedBuildings.Count; j++)
-                {
-                    up.LinkedBuildings[j].TryGetComp<CelesIM_CompProducerPower>()?.WritePower();
-                }
-            }
-        }
-
-        // ── 批 7 P6：选中协调器显示接纳范围（=中枢调整设备接纳半径，设备 def 单源静态缓存）──
-        // 基类连线链保留（base）；仅协调器（producerPowerFactor > 1 标记）画环；默认环色（与放置环一致）
+        // R4：协调器的「设备接纳半径圆环」已清除——场地侧改用方形场边线
+        //（CelesIM_CompAmplifierField.PostDrawExtraSelectionOverlays / CelesIM_PlaceWorker_AmplifierField）。
+        // 本类现役只剩锻炉侧设施，基类连线链照旧保留。
         public override void PostDrawExtraSelectionOverlays()
         {
             base.PostDrawExtraSelectionOverlays();
-            CelesIM_AmplifierExt ext = parent.def.GetModExtension<CelesIM_AmplifierExt>();
-            if (ext != null && ext.producerPowerFactor > 1f)
-            {
-                float radius = CelesIM_ProducerDeviceUtility.DeviceAcceptRadius;
-                if (radius > 0f)
-                {
-                    GenDraw.DrawRadiusRing(parent.Position, radius);
-                }
-            }
         }
     }
 
@@ -192,7 +164,7 @@ namespace CelesFeature
     // 批 6 A：工具柜型增幅器（「需线程不耗电」· D37/D42）
     // 原版 CanBeActive 唯一失活条件=CompPowerTrader 断电（无电力 comp 恒 active）——
     // 本子类补线程条件：挂 ThreadConsumer 且依赖型未连接=失活（statOffsets 即不注入）。
-    // 加成链/白红线/链接顶替/两轴上限全走原版框架+本族，零额外自建。
+    // 现役：Celes_NanoForgeCabinet（锻炉侧）。
     // ════════════════════════════════════════════════════════════════
     public class CelesIM_CompFacility_Threaded : CelesIM_CompFacility_Amplifier
     {
@@ -211,17 +183,19 @@ namespace CelesFeature
     }
 
     // ════════════════════════════════════════════════════════════════
-    // 批 6：增幅器通用薄 ext（B/C/D 三类增幅器 def 携带——字段按需组合，零值=该轴不生效）
+    // 批 6：增幅器通用薄 ext（def 携带——字段按需组合，零值=该轴不生效）
     //   B 中枢增幅器：boostPerUnit（每台增中枢线程产出——非 stat，TotalCapacity 现算直显）
     //   C 超频器：unlockOverclock（链接即解锁终端超频 Toggle）
     //   D 解锁增幅器：unlockRecipeTags（⊇ 配方 lockedTags 方可显示/挂单）
+    //   producerPowerOffset / producerPowerFactor：电力解耦（R1）后**变死字段**，
+    //     按 02 §4.3「保留不动」不删字段、仅不再参与任何判定。
     // ════════════════════════════════════════════════════════════════
     public class CelesIM_AmplifierExt : DefModExtension
     {
         public int boostPerUnit = 0;
-        // 批 7：中枢电力负载（D46 先加后乘——电力链=StatPart_ProducerPowerOffset/Factor 消费）
-        public float producerPowerOffset = 0f;    // W：中枢增幅器 +2000 / 平衡器 −1600 / 高级 +3600
-        public float producerPowerFactor = 1f;    // 乘区基数：协调器 3；>1 即协调器标记（聚合遍历判据）
+        // 批 7：中枢电力负载（D46 先加后乘）——R1 电力解耦后为死字段
+        public float producerPowerOffset = 0f;
+        public float producerPowerFactor = 1f;
         public bool unlockOverclock = false;
         public List<string> unlockRecipeTags = null;
     }

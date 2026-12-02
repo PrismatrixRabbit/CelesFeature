@@ -1,3 +1,21 @@
+// ═══════════════════════════════════════════════════════════════════════════════
+//  R1/R3 —— 本文件整体停用（CELES-IM-FIX-02 §4.3 引用表 + §6.4 迁移表）
+//
+//  停用理由：
+//    R1：本类持有 RefreshLinkedProducerPower 的定义（读 CelesIM_CompProducerPower）；
+//        该类已整类停用，此处不停用即 CS0246。
+//    R3：开关（switchOn / SetSwitch）、换绑（SwitchHost / preferredHostId）、
+//        60t 主机偏好校正三件事已并入 CelesIM_CompAmplifierDevice：
+//        · 开关  → Props.hasSwitch + switchOn 存档字段
+//        · 换绑  → manager.Rebind(device, tower)（文案复用 CelesIM_Keyed_ResetConnection）
+//        · 对账  → CompAmplifierDevice.CompTick（60t）走 ShouldConnect
+//        场地侧（增幅器/协调器/平衡器）已不再挂载本类；平衡器随 R1 整 def 删除，
+//        增幅器改挂新设备组件，协调器改挂场组件——本类没有剩余消费者。
+//
+//  保留源码用于回滚，不删除（02 §三点七「注释优先」）。
+//  ═══════════════════════════════════════════════════════════════════════════════
+#if false
+
 using System.Collections.Generic;
 using RimWorld;
 using UnityEngine;
@@ -236,3 +254,5 @@ namespace CelesFeature
         }
     }
 }
+
+#endif

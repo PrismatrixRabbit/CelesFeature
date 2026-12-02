@@ -238,9 +238,10 @@ namespace CelesFeature
         // ── Gizmo ──
         public override IEnumerable<Gizmo> CompGetGizmosExtra()
         {
-            // 批 7 D44：本机挂 ProducerDevice 族（中枢调整设备）时——开关/重置统一由设备侧提供，
-            // 此处整体让步（避免同机双开关；平衡器双身份单一门=ProducerDevice 开关联动本 comp）
-            if (parent.GetComp<CelesIM_CompFacility_ProducerDevice>() != null)
+            // R3/R5：本机挂「自带开关」的设备组件时——开关/重置统一由设备侧提供，此处整体让步
+            // （避免同机双开关）。判据从「是不是某个子类」改成「本机有没有自己的开关」：
+            // 两边必须成对改——只让渡不给按钮，设备上就一个开关都没有（02 §6.6.3）。
+            if (parent.GetComp<CelesIM_CompAmplifierDevice>()?.Props.hasSwitch == true)
             {
                 yield break;
             }

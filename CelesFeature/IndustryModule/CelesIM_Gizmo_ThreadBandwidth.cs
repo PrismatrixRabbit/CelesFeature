@@ -23,9 +23,11 @@ namespace CelesFeature
             Order = -90f;  // 参照原版：中继基序（中枢实例覆写 -91 先行——多选排序裁决）
         }
 
+        // 宽度钉死 136f（对齐原版 MechanitorBandwidthGizmo.GetWidth :130-133——原版即固定值，
+        // 不随 maxWidth 收缩；之前的 Min(136,maxWidth) 会在窄屏/多选时画出一个被压扁的盘面）
         public override float GetWidth(float maxWidth)
         {
-            return Mathf.Min(136f, maxWidth);
+            return 136f;
         }
 
         public override GizmoResult GizmoOnGUI(Vector2 topLeft, float maxWidth, GizmoRenderParms parms)
@@ -74,8 +76,9 @@ namespace CelesFeature
                 safety++;
             }
 
+            // 对齐：仅水平居中（原版 :99 num8），垂直顶端对齐（原版 :108 直接用 i*cellSize，
+            // 无 offsetY）——之前的垂直居中是自造偏差，会让盘面在行数增多时整体下坠
             float offsetX = (gridRect.width - (float)(cols * cellSize)) / 2f;
-            float offsetY = (gridRect.height - (float)(rows * cellSize)) / 2f;
 
             int cellPadding = 2;               // 原版 CellPadding
             int nestedShrink = rows <= 2 ? 4 : 2;   // 原版 :102——嵌套格内芯收缩量
@@ -88,7 +91,7 @@ namespace CelesFeature
                     if (index >= totalPips)
                         break;
                     Rect cell = new Rect(gridRect.x + c * cellSize + offsetX,
-                        gridRect.y + r * cellSize + offsetY,
+                        gridRect.y + r * cellSize,
                         cellSize, cellSize).ContractedBy(cellPadding);
 
                     // 段序裁决（2026-09-23）：黄→嵌套→灰→红（超出容量追加）

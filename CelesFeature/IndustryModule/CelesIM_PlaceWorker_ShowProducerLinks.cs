@@ -28,6 +28,14 @@ namespace CelesFeature
             {
                 return true;
             }
+            // R4：场地侧按 def 分流——增幅器/协调器/中枢不再走设施预览（旧圆已清），
+            // 方形场预览由 CelesIM_PlaceWorker_AmplifierField 负责。
+            // Celes_Overclocker 共用同一 placeworker，必须继续走下面这条原版设施通道，
+            // 不能跟着变方（02 §7.6）。
+            if (IsFieldSideDef(def))
+            {
+                return true;
+            }
             CelesIM_CompProperties_AmplifierFacility facilityProps =
                 def.GetCompProperties<CelesIM_CompProperties_AmplifierFacility>();
             if (facilityProps != null)
@@ -113,6 +121,10 @@ namespace CelesFeature
             {
                 return;
             }
+            if (IsFieldSideDef(def))
+            {
+                return;   // R4：场地侧「链接至」文本已无意义（不再走原版设施系统）
+            }
             CelesIM_CompProperties_AmplifierFacility facilityProps =
                 def.GetCompProperties<CelesIM_CompProperties_AmplifierFacility>();
             if (facilityProps != null)
@@ -142,6 +154,13 @@ namespace CelesFeature
             float lineHeight = Text.LineHeight;
             Widgets.Label(new Rect(x, y, 999f, lineHeight), text);
             y += lineHeight;
+        }
+
+        // R3/R4：场地侧 def 判据——挂场组件（塔/协调器）或设备组件（增幅器）即属场地侧
+        private static bool IsFieldSideDef(ThingDef def)
+        {
+            return def.HasComp(typeof(CelesIM_CompAmplifierField))
+                || def.HasComp(typeof(CelesIM_CompAmplifierDevice));
         }
     }
 }

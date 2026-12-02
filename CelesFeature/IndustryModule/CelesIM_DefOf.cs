@@ -28,12 +28,19 @@ namespace CelesFeature
         // 批 6 D36：星铃 race（Race_Celes.xml——星铃调频乘数的操作者判定）
         public static ThingDef Celes_Race;
 
-        // 批 7：中枢电力/设备规格 stat 族（显示为主；当前功率修正=parts 链+minValue=1 钳制）
-        public static StatDef Celes_ProducerPowerAdjust;
+        // 批 7：中枢电力/设备规格 stat 族（显示为主）
+        // R1 电力解耦：本组两个 StatDef 已停用（Stats_Building.xml 整块注释），DefOf 字段必须同步注释——
+        // DefOf 的解析按**字段名**匹配 defName，字段留着就会在启动期直接报错（02 §4.3「执行顺序」）。
+        //
+        // 报错实证（2026-12-01）：Failed to find RimWorld.StatDef named Celes_DeviceProducerLoad.
+        // 教训：R1 引用表只点名了 Celes_ProducerPowerAdjust，但「停用 StatDef」的消费面是
+        // **成对的两处**——XML 的 StatDef 与这里的 DefOf 字段；当次只改了前者。
+        //
+        // public static StatDef Celes_ProducerPowerAdjust;
+        // public static StatDef Celes_DeviceProducerLoad;
         public static StatDef Celes_ProducerThreadOutput;
         public static StatDef Celes_DeviceBoost;
         public static StatDef Celes_DeviceThreadCost;
-        public static StatDef Celes_DeviceProducerLoad;
         public static StatDef Celes_DeviceConnCount;
         public static StatDef Celes_DeviceConnRange;
     }
